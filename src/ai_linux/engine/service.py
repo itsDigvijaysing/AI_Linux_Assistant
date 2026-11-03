@@ -32,7 +32,6 @@ END_SILENCE = 22  # silent frames that end an utterance (~0.7 s)
 MAX_FRAMES = 470  # ~15 s
 MIN_SPEECH = 8  # voiced frames for a real utterance (~0.25 s)
 MIN_NAME = 2  # waiting for the name: only the name can act on the words, and a quick "Phoenix" scores this low
-EMPTY_RETRY_RMS = 0.001  # OpenWhispr's silence floor: below it an empty decode is right, not worth a retry
 LISTEN_VAD = 0.5  # voice probability that starts a recording while we are silent (Silero's default)
 BARGE_VAD = 0.3  # echo cancelling eats half the user's frames while we talk; our cancelled voice stays well under
 BARGE_WINDOW, BARGE_FRAMES = 12, 5  # 5 voiced of the last 12 frames (~0.4 s) pause the reply (2026-10-30 tests)
@@ -323,17 +322,6 @@ class Engine:
                 warm(MAX_FRAMES * FRAME_S, self._asr_lock)
         except Exception:
             log.exception("warming speech recognition")
-
-    def _transcribe(self, audio) -> str:
-        """The words of a finished recording. Voice that decodes to nothing gets one more try, as in OpenWhispr's
-        parakeetServer.js: an empty decode of audible audio loses the whole request."""
-        text = (self.asr.transcribe(audio) or "").strip()
-        if text or not isinstance(audio, np.ndarray) or not audio.size:
-            return text
-        if float(np.sqrt(np.mean(np.square(audio, dtype=np.float64)))) < EMPTY_RETRY_RMS:
-            return text
-        log.warning("voice decoded to nothing (%.1f s); trying once more", audio.size / 16000)
-        return (self.asr.transcribe(audio) or "").strip()
 
     # live words
 
@@ -775,7 +763,7 @@ class Engine:
             asked = pressed or t_start < self.followup_until
             t0 = time.monotonic()
             with self._asr_lock:  # waits for a live update still running (at most one, ~0.1 s on the GPU)
-                text = self._transcribe(payload)
+                text = (self.asr.transcribe(payload) or "").strip()  # deterministic: a retry decodes the same
             asr_s = time.monotonic() - t0
             log.info("heard %s (%.2fs)", self._words_for_log(text), asr_s)
             if self.armed_until:

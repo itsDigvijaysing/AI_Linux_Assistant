@@ -106,11 +106,44 @@ class Store(unittest.TestCase):
             kn.migrate_about_me(s, self.k)
         self.assertEqual(s["about_me"], "I live in Pune.")  # full: kept, not lost
 
+    def test_forget_every_fact_the_request_names(self):  # 2026-10-31: two equal matches meant nothing was forgotten
+        a, _ = self.k.add("the user is having trouble breathing")
+        b, _ = self.k.add("Digvijaysing is having trouble breathing")
+        gone = self.k.forget("Digvijaysing is having trouble breathing. the user is having trouble breathing.")
+        self.assertEqual(sorted(gone), sorted([a.text, b.text]))
+        self.assertEqual(self.k.facts(), [])
+
+    def test_a_vague_forget_with_two_equal_matches_deletes_nothing(self):
+        self.k.add("They have a dog named Max", kept=True)
+        self.k.add("They have a dog named Rex", kept=True)
+        self.assertEqual(self.k.forget("my dog"), [])
+        self.assertEqual(len(self.k.facts()), 2)
+
     def test_forget_matches_the_facts_own_words(self):
         self.k.add("They like tea", kept=True)
         self.k.add("Their sister is Priya", kept=True)
         self.assertEqual(self.k.forget("They like coffee"), [])  # shares only "they": nothing deleted
         self.assertEqual(self.k.forget("their sister"), ["Their sister is Priya"])
+
+
+class Grounded(unittest.TestCase):
+    """A fact the model wants to save must come from what the user said, not from the model's guess."""
+
+    def test_facts_said_are_grounded(self):
+        for heard, fact in (("I live in Pune", "They live in Pune"),
+                            ("my sister's name is Asha", "Their sister is Asha"),
+                            ("I'm allergic to peanuts", "They are allergic to peanuts"),
+                            ("I work as a data engineer at Infosys", "The user works as a data engineer at Infosys"),
+                            ("call me Dee", "Their name is Dee"),
+                            ("I prefer you keep the answers short", "The user prefers short answers")):
+            self.assertTrue(kn.grounded(fact, heard), (heard, fact))
+
+    def test_guesses_are_not(self):  # misheard fragments, 2026-10-31
+        for heard, fact in (("I can breath", "the user is having trouble breathing"),
+                            ("I hear you", "Digvijaysing is having trouble breathing"),
+                            ("I can read.", "the user is having trouble breathing"),
+                            ("Sure I", "the user is having trouble breathing")):
+            self.assertFalse(kn.grounded(fact, heard, ignore={"digvijaysing"}), (heard, fact))
 
 
 class LoadModes(unittest.TestCase):

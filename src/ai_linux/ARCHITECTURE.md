@@ -116,8 +116,8 @@ and `engine` groups; `requirements-engine.txt` stays the engine's source of trut
   isn't yes or no and isn't junk becomes a new request (`("heard", text, t)` work item), not lost. The mic opens after
   start-up even if the state changed meanwhile (`_get_ready` always calls `apply_listen_mode`; a failed warm-up is
   logged, not fatal). `_drain` keeps timer rings when a turn is cancelled. A finished recording that decodes to
-  nothing although its RMS is at least 0.001 is decoded once more (`_transcribe`, OpenWhispr's parakeetServer.js),
-  then dropped quietly as before; the retry logs "voice decoded to nothing".
+  nothing is dropped quietly: decoding is deterministic, so the cloud's retry (OpenWhispr's, 2026-11-03) decoded the
+  same nothing and was removed (3.1.3).
 - **Echo cancel** (`engine/echo.py`, 2026-10-31; numbers in `bench/README.md`): nothing is loaded into PipeWire and no
   quantum is forced. The mic is the plain default source. While we make a sound the reader thread runs each frame
   through WebRTC's AEC3 (pywebrtc-audio) with that exact sound as the reference, in lock-step 10 ms blocks, plus 0.5 s
@@ -149,7 +149,11 @@ and `engine` groups; `requirements-engine.txt` stays the engine's source of trut
   app and engine share it): up to 20 kept facts (stay until deleted) and 30 learned ones (fade 14 days after their last
   update unless kept; the oldest goes when a 31st comes). The big model alone gets `remember` / `forget`
   (`tools.MEMORY_TOOLS`, family "assistant", not gated, never on the small model's routing menu) and the facts in its
-  instructions, capped at 2400 characters, kept first. `user_name` stays a setting. The old `about_me` text is split
+  instructions, capped at 2400 characters, kept first. A fact the model saves while chatting must be grounded in what
+  was said (`knowledge.grounded`: half its own words, a shared 4-letter start counts, the user's name ignored), so a
+  misheard fragment can't become a fact ("I can breath" became "trouble breathing", 2026-10-31). `forget` deletes
+  every fact the request names in full, and the single best match otherwise; two equal vague matches delete nothing.
+  `user_name` stays a setting. The old `about_me` text is split
   into kept facts once at start (`migrate_about_me`). UI: `ui/knowledge.py`, a sidebar entry under Preferences; the
   engine's `{"ev": "knowledge"}` refreshes it.
 - **Home** (`ui/pages/home.py`): one status row (bars in the `row` geometry, state, hint) with the controls on the
@@ -249,7 +253,9 @@ and `engine` groups; `requirements-engine.txt` stays the engine's source of trut
   With it on, "play X on YouTube" (`search_web` with `play`) reads YouTube's results page (`web.first_video`, the
   first `videoRenderer`, so ads are skipped) and opens that video; off, offline or nothing found: the results page.
 - **Todoist** (`engine/todoist.py`, API v1, stdlib, 8 s timeout; tool `todoist`, family assistant, not gated): add
-  with Quick Add (Todoist reads the date from the sentence, so the model only picks the tool), list today / tomorrow
+  with Quick Add (Todoist reads the date from the sentence, so the model only picks the tool; "in tourists" and other
+  misheard "in Todoist" are cut; no words yet, "create a task for me": it asks "What should the task say?" and the
+  next reply is the task unless it is a no or a question), list today / tomorrow
   / overdue / this week, complete after "Mark ... as done?" (`Tool.asks`, so an unsure router doesn't ask twice). On
   the menus only while the engine holds a token. The token lives in the login keyring (`secret_store.py`); only the
   `todoist_connected` flag is a setting, so the keyring is opened only for people who connected. The app sends it as
@@ -309,17 +315,23 @@ and `engine` groups; `requirements-engine.txt` stays the engine's source of trut
   the name said over a reply while muted ends its window; `_settle` shows thinking while a request is answered (after
   a ring or a noise); the end of a reply shows thinking when the next request is already answered, and keeps
   dictation's window when the request was typed while dictating.
+- **Prompts** (`engine/brain.py`, 2026-11-03): chat (`SYSTEM`) says what Phoenix can do on request (`CAN`, Todoist
+  only while connected) and that the chat model itself can't act (it has no action tools: actions are routed before
+  it), that speech recognition mishears (ask when cut off or senseless, take the likely meaning when only vague), and
+  never to invent
+  tasks, files or results; facts are "to use only when it matters" and the name "only now and then". Steady rules
+  first, then facts, then the date with the part of day (no clock time: the prompt changes five times a day, so a
+  model that reuses its cache, like Gemma, keeps it). Screen questions get no personal facts; writing a reply gets
+  only the name. `SUMMARY` uses only the tool's output and gives a count and the first few of a long list.
+  `bench/router/real_eval.py` runs the Brain on your own requests (local cases, git-ignored) with actions faked.
 - Measurements and model choices: `bench/README.md`.
 
-## Open work (2026-10-29)
-- Routing re-measured on 2026-10-29 for chat (above); a full task re-run on the 27-tool menu is still open.
-  Voice-not-heard follow-ups are in (a changed default mic needs nothing; an empty decode is tried once more):
-  check both live, and drop the retry if engine.log never shows it bringing back words.
-- **Not committed yet:** everything since `a6a1c9c` (live words, pill caption, Dark theme, Knowledge, load modes,
-  starting and big-model effects, colour blends, New Session, the Phoenix rename, the bare-wake-word and shortcut-text
-  fixes, and the 2026-10-29 Home row, Speed and Battery, Delete This Session, About and Tools changes, and batches 2 and 3: sleep and quick rules, sounds, pill
-  paging, new tools, Web Access, Tools categories, voices, top-bar icons, Models overview; and batch 4: chat or
-  command, hearing and barge-in fixes, 14 review fixes, Speed per profile with one model choice, Models page redesign). Ask before committing.
+## Open work (2026-11-03)
+- Routing: the Brain was run end to end on 55 of the user's real requests on 2026-11-03 (`bench/README.md`, last
+  section); the 528-request set hasn't been re-run on today's tool menu. A changed default mic needs nothing: check
+  it live.
+- A browser opened by a request can land behind other windows (GNOME needs an xdg-activation token).
+- A bare "tell me the story" still gets "what kind of story?" from both big models.
 - Laya: uploaded to `itsDigvijaysing/laya-typed-decisions-openvino` (commit `c1014fc`, pinned); one full download
   check through the Models page is still to do (it was cut off by a weak connection).
 - User-only: a live voice run on the real desktop (including the name test), and a look at the new pieces live:

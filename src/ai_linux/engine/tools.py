@@ -1146,21 +1146,31 @@ _TD_ADD = re.compile(_TD_ASK + r"(?:add|put|create|make|write down|note down)\s+
                      rf"(?:my\s+|the\s+)?{_TD_LIST}\b\s*(.*?)[.!?]*$")
 _TD_NEW = re.compile(_TD_ASK + r"(?:add|create|make|new)\s+(?:a\s+)?(?:new\s+)?(?:todoist\s+)?task\s+"
                      r"(?:to\s+|called\s+|named\s+|for\s+)?(.+?)[.!?]*$")
-_TD_ASKS = re.compile(r"(?i)\b(?:what|what's|whats|which|show|list|read|any|tell me|do i have|are there)\b")
+_TD_BARE = re.compile(r"(?i)\b(?:add|create|make)\s+(?:a\s+)?(?:new\s+)?(?:todoist\s+)?task"
+                      r"(?:\s+for\s+me)?(?:\s+please)?[.!?]*$")  # no words yet: run_todoist asks for them
+# "in Todoist" as speech recognition heard it, before the words of the task
+_TD_IN = re.compile(r"(?i)^(?:in|on|to|into)\s+(?:my\s+|the\s+)?(?:todoist|tourists?|to\s+do\s+is|to-?\s?do(?:\s+list)?|"
+                    r"task\s+list)\s+(?:to\s+|that\s+)?")
+_TD_HOW = re.compile(r"(?i)(?:how|why|what|when|where|do|does|is|should i|can i|could i)\b")  # about tasks
+_TD_NOTHING = re.compile(r"(?i)(?:for\s+)?(?:me|us|please|now|right now)")
+_TD_ASKS = re.compile(r"(?i)\b(?:what|what's|whats|which|show|list|read|any|tell me|do i have|are there|how many)\b")
 _TD_ITEMS = re.compile(r"(?i)\b(?:todoist|to-?do(?:\s+list)?|tasks?)\b")
 
 
 def _p_todoist(text: str, env: Env) -> dict | None:
     """Spoken Todoist requests; the words to add go to Quick Add as said (it reads the date itself)."""
-    t = " ".join(text.split())
+    t = " ".join(re.sub(r"(?i)\b(?:uh|um|erm)\b,?", " ", text).split())
+    t = re.sub(r"(?i)\btask\s*,\s*", "task ", t)  # "Create a task, uh to call my friend"
     for pat in _TD_DONE:
         m = pat.match(t)
         if m:
             return {"task": m.group(1).strip(), "action": "complete"}
     m = _TD_ADD.match(t) or _TD_NEW.match(t)
     if m:
-        words = " ".join(g.strip() for g in m.groups() if g and g.strip())
-        return {"text": words, "action": "add"} if words else None
+        words = _TD_IN.sub("", " ".join(g.strip() for g in m.groups() if g and g.strip())).strip()
+        return {"text": "" if _TD_NOTHING.fullmatch(words) else words, "action": "add"}
+    if _TD_BARE.search(t) and not _TD_HOW.match(t):
+        return {"text": "", "action": "add"}
     if _TD_ASKS.search(t) and _TD_ITEMS.search(t):
         low = t.lower()
         when = next((w for w in ("overdue", "tomorrow", "week") if re.search(rf"\b{w}\b", low)), "today")
@@ -1190,6 +1200,15 @@ def _todoist_find(token: str, want: str) -> dict | None:
     return best[1] if best[0] else None
 
 
+_TD_NOT_TASK = re.compile(r"(?i)^(?:no|nope|cancel|stop|never ?mind|forget it|nothing|leave it)\b|\?\s*$")
+
+
+def _task_answer(text: str) -> dict | None:
+    """The reply to "What should the task say?": the task, unless it is a change of mind or a new question."""
+    words = text.strip().rstrip(".!")
+    return None if not words or _TD_NOT_TASK.search(words) else {"action": "add", "text": words}
+
+
 def run_todoist(a: dict, env: Env) -> Result:
     token = env.secret("todoist") if env.secret is not None else None
     if not token:
@@ -1199,7 +1218,7 @@ def run_todoist(a: dict, env: Env) -> Result:
         if action == "add":
             text = str(a.get("text") or "").strip()
             if not text:
-                return Result(False, "What should I add to Todoist?")
+                return Result(True, "What should the task say?", followup=_task_answer)
             task = todoist.quick_add(token, text)
             content = str(task.get("content") or text)
             due = str((task.get("due") or {}).get("string") or "")
@@ -1363,13 +1382,15 @@ def parse_memory(text: str) -> tuple[str, dict] | None:
 
 # Big model only: never on the small model's routing menu (its accuracy was measured on TOOLS).
 MEMORY_TOOLS: tuple[Tool, ...] = (
-    Tool("remember", "Save one short fact about the user for later conversations: a preference, a person, a "
-         "place, a habit or a project. Use it when they share something lasting about themselves or ask you to "
-         "remember something. Not for passing details of this request.",
+    Tool("remember", "Save one short fact the user plainly told you about themselves, for later conversations: a "
+         "preference, a person, a place, a habit or a project. Use it when they share something lasting or ask you "
+         "to remember something. Never a guess, what they can do or are doing right now, passing details of this "
+         "request, or anything from a sentence that was cut off.",
          {"fact": {"type": "string", "description": "the fact in a few words, about the user in the third person"},
           "always": {"type": "boolean", "description": "true only if they ask you to always remember it"}},
          run_remember, family="assistant", required=("fact",)),
-    Tool("forget", "Delete a saved fact about the user when they ask you to forget it or say it is wrong.",
+    Tool("forget", "Delete a saved fact about the user when they say it is wrong or no longer true, or ask you to "
+         "forget it. For example \"I don't have a cat\" deletes \"They have a cat\".",
          {"fact": {"type": "string", "description": "the fact to forget"}}, run_forget, family="assistant",
          required=("fact",)),
 )

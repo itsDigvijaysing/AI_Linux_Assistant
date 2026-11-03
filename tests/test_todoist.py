@@ -109,6 +109,23 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(self.p("create a new Todoist task pay rent on the 1st"),
                          {"action": "add", "text": "pay rent on the 1st"})
 
+    def test_add_as_people_say_it(self):  # real requests, 2026-10-31: "Todoist" heard as "tourists"
+        self.assertEqual(self.p("Create a new task in tourists to call my friend."),
+                         {"action": "add", "text": "call my friend"})
+        self.assertEqual(self.p("Create a new task in to do list to call all my friends."),
+                         {"action": "add", "text": "call all my friends"})
+        self.assertEqual(self.p("Create a task, uh to call my friend."), {"action": "add", "text": "call my friend"})
+
+    def test_a_task_without_its_words_is_asked_for(self):
+        for text in ("Can you create a new task for me?", "Create a task?",
+                     "Can you do one thing, can you create a new task?",
+                     "Yeah, I am feeling better, you can create a new task."):
+            self.assertEqual(self.p(text), {"action": "add", "text": ""}, text)  # never "me" or the chat before it
+
+    def test_how_many_tasks(self):
+        self.assertEqual(self.p("how many tasks are there in my to do list?"), {"action": "list", "when": "today"})
+        self.assertEqual(self.p("How many tasks can to do is right now?"), {"action": "list", "when": "today"})
+
     def test_list(self):
         self.assertEqual(self.p("what's on my Todoist today?"), {"action": "list", "when": "today"})
         self.assertEqual(self.p("what tasks do I have tomorrow"), {"action": "list", "when": "tomorrow"})
@@ -124,7 +141,8 @@ class ParseTests(unittest.TestCase):
 
     def test_not_todoist(self):
         for text in ("remind me to buy milk at 5", "add a timer for 5 minutes", "what's the weather today",
-                     "mark this email as read", "complete the sentence for me", "open my files", ""):
+                     "mark this email as read", "complete the sentence for me", "open my files", "",
+                     "how do I create a task?", "why can't I make a task"):
             self.assertIsNone(self.p(text), text)
 
 
@@ -145,6 +163,15 @@ class ToolTests(unittest.TestCase):
         self.assertTrue(r.ok)
         self.assertEqual(r.say, "Added buy milk, due tomorrow at 17:00.")
         self.assertEqual(self.fake.calls[-1][1:], ("/api/v1/tasks/quick", {"text": "buy milk tomorrow at 5"}))
+
+    def test_add_with_no_words_asks_what_the_task_is(self):
+        r = T.run_todoist({"action": "add", "text": ""}, self.env)
+        self.assertTrue(r.ok)
+        self.assertEqual(r.say, "What should the task say?")
+        self.assertEqual(r.followup("call my friend tomorrow"), {"action": "add", "text": "call my friend tomorrow"})
+        for other in ("never mind", "No.", "cancel", "what's the weather like?", ""):
+            self.assertIsNone(r.followup(other), other)  # a change of mind or a new question is not the task
+        self.assertFalse(any(c[1].endswith("/quick") for c in self.fake.calls))
 
     def test_list_reads_a_short_list(self):
         r = T.run_todoist({"action": "list", "when": "today"}, self.env)

@@ -385,6 +385,20 @@ class BrainTests(unittest.TestCase):
         self.assertEqual(turn["reply"], "Nice to meet you, Dee.")
         b.env.knowledge.add.assert_called_once_with("Their name is Dee", kept=False, source="learned")
 
+    def test_a_fact_the_user_never_said_is_not_saved(self):  # "I can breath" became a health fact, 2026-10-31
+        b, said, cues = self.make({}, small_model="none", user_name="Digvijaysing")
+        b.env.knowledge = mock.Mock(add=mock.Mock(return_value=(mock.Mock(kept=False), "")),
+                                    prompt=mock.Mock(return_value=""))
+        replies = iter([iter([("tools", [{"name": "remember", "arguments": {
+                            "fact": "Digvijaysing is having trouble breathing"}}]), ("done", {})]),
+                        iter([("text", "Glad to hear it."), ("done", {})])])
+        with mock.patch.object(brain_mod.llm, "letters", return_value={"none": 0.9}), \
+                mock.patch.object(brain_mod.llm, "loaded", return_value=True), \
+                mock.patch.object(brain_mod.llm, "chat", side_effect=lambda *a, **k: next(replies)):
+            turn = b.handle("I can breath", "text", threading.Event())
+        b.env.knowledge.add.assert_not_called()
+        self.assertEqual(turn["reply"], "Glad to hear it.")
+
     def test_new_session_drops_the_turn_still_running(self):
         b, said, cues = self.make({}, small_model="none")
 
@@ -416,6 +430,53 @@ class BrainTests(unittest.TestCase):
         self.assertIn("You are Phoenix", seen[0])
         b2, *_ = self.make({})
         self.assertEqual(b2.about_user(), "")
+
+    def _knows_dee(self):
+        import tempfile
+        from ai_linux.knowledge import Knowledge
+        b, said, cues = self.make({"none": 0.99}, user_name="Dee")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        b.env.knowledge = Knowledge(Path(tmp.name) / "k.json")
+        b.env.knowledge.add("I live in Pune", kept=True)
+        return b
+
+    def test_the_chat_prompt_changes_at_most_a_few_times_a_day(self):
+        b = self._knows_dee()
+        seen = []
+
+        def chat(base, model, msgs, **kw):
+            seen.append(msgs[0]["content"])
+            return iter([("text", "Hi."), ("done", {})])
+        with mock.patch.object(brain_mod.llm, "chat", side_effect=chat):
+            b.handle("tell me something nice", "text", threading.Event())
+        prompt = seen[0]
+        self.assertNotRegex(prompt, r"\d:\d\d")  # no clock time: a model that reuses its cache keeps it all day
+        self.assertLess(prompt.index("I live in Pune"), prompt.index("Today is"))  # what changes most comes last
+        self.assertIn("speech recognition", prompt)  # misheard words are asked about, not guessed
+        self.assertNotIn("Use a tool", prompt)  # chat has no action tools: it must not claim actions
+        self.assertIn("open apps, files and websites", prompt)  # it once said it can't do anything on the computer
+        self.assertNotIn("Todoist", prompt)
+        b.env.secret = {"todoist": "token"}.get
+        with mock.patch.object(brain_mod.llm, "chat", side_effect=chat):
+            b.handle("tell me something else", "text", threading.Event())
+        self.assertIn("add and read their Todoist tasks", seen[-1])  # it once said it can't create tasks
+
+    def test_screen_questions_get_no_personal_facts(self):
+        b = self._knows_dee()
+        seen = []
+
+        def chat(base, model, msgs, **kw):
+            seen.append(msgs[0]["content"])
+            return iter([("text", "A text editor."), ("done", {})])
+        with mock.patch.object(b, "_screenshot", return_value="png"), \
+                mock.patch.object(brain_mod.llm, "chat", side_effect=chat):
+            b.vision("what's on my screen")
+            b.compose("reply that I'll be late")
+        self.assertNotIn("Pune", seen[0])
+        self.assertNotIn("Dee", seen[0])
+        self.assertIn("Dee", seen[1])  # a reply may be signed with their name
+        self.assertNotIn("Pune", seen[1])
 
     def test_big_model_status_waking_then_working(self):
         b, said, cues = self.make({"none": 0.99})
@@ -1553,41 +1614,18 @@ class BargeInTests(unittest.TestCase):
 
 
 class EmptyDecodeTests(unittest.TestCase):
-    """A recording with voice in it that decodes to nothing is tried once more (as OpenWhispr does)."""
+    """Decoding is deterministic: the same audio decodes to the same nothing, so it is never tried twice."""
 
-    def make(self, *heard):
+    def test_an_empty_decode_is_final(self):
         from ai_linux.engine.service import Engine
         e = Engine(lambda ev: None, {})
-        e.asr = mock.Mock(transcribe=mock.Mock(side_effect=list(heard)))
-        return e
-
-    def test_an_empty_decode_of_voice_is_tried_once_more(self):
-        e = self.make("", "open my files")
-        self.assertEqual(e._transcribe(np.full(16000, 0.1, np.float32)), "open my files")
-        self.assertEqual(e.asr.transcribe.call_count, 2)
-
-    def test_it_gives_up_quietly_after_the_second_try(self):
-        e = self.make("", " ")
-        self.assertEqual(e._transcribe(np.full(16000, 0.1, np.float32)), "")
-        self.assertEqual(e.asr.transcribe.call_count, 2)
-
-    def test_near_silence_is_not_tried_again(self):
-        e = self.make("")
-        self.assertEqual(e._transcribe(np.zeros(16000, np.float32)), "")
-        self.assertEqual(e.asr.transcribe.call_count, 1)
-
-    def test_words_on_the_first_try_are_kept(self):
-        e = self.make(" hello ")
-        self.assertEqual(e._transcribe(np.full(16000, 0.1, np.float32)), "hello")
-        self.assertEqual(e.asr.transcribe.call_count, 1)
-
-    def test_a_request_is_heard_on_the_second_try(self):
-        e = self.make("", "what time is it")
+        e.asr = mock.Mock(transcribe=mock.Mock(side_effect=["", "what time is it"]))
         e.brain = mock.Mock()
         e.brain.handle.return_value = {"id": "t", "latency": {}}
         e.s.update(listen_mode="always", wake_word="")
         e._one("audio", np.full(16000, 0.1, np.float32), time.monotonic())
-        self.assertEqual(e.brain.handle.call_args.args[0], "what time is it")
+        self.assertEqual(e.asr.transcribe.call_count, 1)
+        e.brain.handle.assert_not_called()
 
 
 @unittest.skipIf(importlib.util.find_spec("onnxruntime") is None, "the VAD needs the engine's onnxruntime")

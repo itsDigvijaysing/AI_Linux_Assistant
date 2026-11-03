@@ -9,7 +9,7 @@ Everything here re-runs from this folder (`router/`), using the project env `AI_
 |---|---|---|---|
 | Main brain (chat, tools, vision) | **Qwen3.5-4B** (Ollama `qwen3.5:4b`) | NVIDIA | best tool routing (87 %), usable confidence, sees images |
 | Battery-mode router | **jiwo-0.8b** (`eljiwo/jiwo-0.8b`, Apache-2.0) as an 8-bit OpenVINO export | Intel iGPU | matches the 4B models on decisions, knows when it is unsure, NVIDIA stays asleep |
-| Alternative brain | **Gemma 4 E4B** (Ollama `gemma4:e4b`) | NVIDIA | best on short decisions (97 %), fastest (cache reuse), vision 4/5; slightly weaker routing |
+| Alternative brain | **Gemma 4 E4B** (Ollama `gemma4:e4b`) | NVIDIA | best on short decisions (97 %), fastest (cache reuse), vision 4/5; slightly weaker routing; ties Qwen on the user's real requests (2026-11-03, last section) |
 | Optional small model | **Laya** typed-decisions, OpenVINO fp16 (torch-free port) | Intel iGPU | 88 ms, but routes 60.8 % vs jiwo 84.5 %; never the default |
 | Dropped | Qwen3.5-0.8B, nomic-embed, gte-reranker, qwen3:4b-instruct; Gemma 4 E2B not recommended | | see results below |
 
@@ -348,3 +348,35 @@ prompt adapted from OpenWhispr's (`src/locales/en/prompts.json`, MIT) plus one r
   "So"). "Some projects are regarding observation" stays: a 4B model cleans more than it rewrites.
 - A text with line breaks said out loud usually loses them in the model, so `pick` keeps it as said, unpolished.
 
+
+## Real requests: Qwen3.5-4B vs Gemma 4 E4B (2026-11-03, `router/real_eval.py`)
+
+The shipped Brain on 55 of the user's own requests from history.db (58 model steps; 3 more answered by rules) and
+8 dictations from engine.log, end to end, every action faked. Cases and results stay local
+(`data/real_requests.json`, `results/real_*`, git-ignored: they are the user's words). **Yours** = jiwo picks the
+command, the big model fills and chats (the user's settings: small model on for both profiles); **alone** = the big
+model does everything (the charger default). Ollama 0.40.11 with the app's server settings, NVIDIA, on the charger.
+
+| Run | Alone | Yours | "Did you mean?" (alone / yours) | Chat reply median (alone / yours) | Dictation |
+|---|---|---|---|---|---|
+| Old code (`d7e1d7e`), Qwen3.5-4B | 46/58 | 47/58 | 16 / 10 | | 7/8 (old prompt) |
+| 3.1.3, Qwen3.5-4B | 52/58 | 53/58 | 16 / 10 | 0.77 / 1.01 s | 8/8 |
+| 3.1.3, Gemma 4 E4B | 53/58 | 55/58 | 2 / 9 | 0.40 / 0.90 s | 8/8 |
+
+GPU memory with the model loaded: Qwen 3.9 GB, Gemma 4.7 GB of 6. "Yours" times include jiwo on the iGPU (~0.5 s).
+
+- **What the old code got wrong, fixed in 3.1.3:** six Todoist tasks added with the wrong words (the request itself,
+  "me", the misheard list name, a remark before it), facts saved from cut-off fragments, and a chat reply claiming an
+  action it can't take ("I will rename the project").
+- **Gemma:** faster and surer (2 confirmations against 16 when it routes alone), but its two wrong actions were bold
+  guesses (read the screen for a cut-off sentence, opened YouTube instead of searching it). Told a saved fact was
+  wrong, it apologised and never called `forget`; Qwen deleted it. Saved no fact from fragments. One dictation kept a
+  half-done correction ("No, actually only two projects") that passed the keyword check.
+- **Qwen:** asks first more often; twice said it can't add Todoist tasks although the prompt lists them; saved two
+  trivial facts ("They can read") that the grounding check can't refuse, since the words were said. Cleaner
+  self-corrections in dictation.
+- Both still ask "what kind of story?" for a bare "tell me the story".
+- **Verdict: a tie within noise (1-2 of 58).** Qwen stays the default: it routes better on the 528-request set (87 vs
+  81 %), reads the screen better (5/5 vs 4/5) and leaves more of the GPU free. With jiwo on, Gemma is a fair
+  personal pick: quicker replies, fewer questions.
+- The new dictation example ("five no actually only two") is close to one test dictation, so 8/8 flatters both.

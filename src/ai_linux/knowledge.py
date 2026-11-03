@@ -73,6 +73,20 @@ def _overlap(a: str, b: str) -> float:
     return len(wa & wb) / max(1, min(len(wa), len(wb))) if wa and wb else 0.0
 
 
+_THEM = {"user", "user's", "users", "person", "person's"}
+
+
+def grounded(fact: str, heard: str, ignore: set[str] = frozenset()) -> bool:
+    """At least half the fact's own words were said (a shared 4-letter start counts: live/lives). A misheard
+    fragment once became a health fact the model brought up in every reply."""
+    words = _content(fact) - _THEM - {w.lower() for w in ignore}
+    said = _content(heard)
+    if not words:
+        return False
+    hit = sum(any(w == h or (len(w) >= 4 and len(h) >= 4 and w[:4] == h[:4]) for h in said) for w in words)
+    return hit * 2 >= len(words)
+
+
 class Knowledge:
     """Reads the file again whenever it changed on disk, so both processes see each other's edits."""
 
@@ -209,6 +223,10 @@ class Knowledge:
         """Delete the one fact that best matches ``text`` by its own words; returns what was forgotten.
         Nothing is deleted when two facts match equally well: the caller asks which."""
         with self._edit():
+            named = [f for f in self._facts if _content(f.text) and _content(f.text) <= _content(text)]
+            if len(named) > 1:  # the request names each of them in full, so it isn't vague
+                self._facts = [f for f in self._facts if f not in named]
+                return [f.text for f in named]
             scored = sorted(((_overlap(text, f.text), f) for f in self._facts), key=lambda x: -x[0])
             if not scored or scored[0][0] < 0.6 or (len(scored) > 1 and scored[1][0] == scored[0][0]):
                 return []
