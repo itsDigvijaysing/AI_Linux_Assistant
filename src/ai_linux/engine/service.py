@@ -13,7 +13,6 @@ import subprocess
 import threading
 import time
 import uuid
-from pathlib import Path
 
 import numpy as np
 
@@ -65,6 +64,7 @@ class Engine:
         self.s = {**DEFAULTS, **settings}
         self.audio = self.asr = self.tts = self.brain = None
         self.gate: ActionGate | None = None
+        self._activation: str | None = None  # GNOME's token for this turn, from the app
         self.work: queue.Queue = queue.Queue()
         self.say_q: queue.Queue = queue.Queue()
         self.cancel = threading.Event()
@@ -144,8 +144,10 @@ class Engine:
 
         self.timers = Timers(STATE_DIR / "timers.json", self._ring, on_change=self._timers_changed)
         env = Env(Executor(self.gate), confirm=self._confirm, set_voice=self._set_voice, sleep=self._sleep,
-                  cue=self.cue, knowledge=Knowledge(on_change=lambda: self.emit({"ev": "knowledge"})),
-                  setting=self.setting, timers=self.timers, secret=self._secrets.get)
+                  cue=self.cue, knowledge=Knowledge(on_change=lambda: self.emit({"ev": "knowledge"}),
+                                                    names=lambda: self.setting("user_name")),
+                  setting=self.setting, timers=self.timers, secret=self._secrets.get,
+                  activation=self.take_activation)
         try:
             self.tts = SpeechSynthesizer(self._voice_id(self.s.get("voice")))
             self.asr = self._new_asr()
@@ -425,6 +427,14 @@ class Engine:
             return
         self._mic_after_turn()
         self.set_state("muted" if self.s.get("listen_mode") == "off" else "idle")
+
+    def set_activation(self, token: str) -> None:
+        """The app's activation token, so the next window opened comes to the front."""
+        self._activation = token or None
+
+    def take_activation(self) -> str | None:
+        token, self._activation = self._activation, None  # one window per token
+        return token
 
     def push_to_talk(self, pressed: bool) -> None:
         if pressed:

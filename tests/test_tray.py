@@ -528,3 +528,20 @@ class IconNameTest(unittest.TestCase):
         self.assertEqual(icon_name("speaking", 7), "phoenix-tray-wave1-symbolic")
         for st in ("idle", "muted", "followup"):
             self.assertTrue((ASSETS_DIR / "icons" / f"{icon_name(st)}.svg").is_file())
+
+
+class HotkeyTokenTests(unittest.TestCase):
+    def test_the_portals_activation_token_reaches_the_controller(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        from gi.repository import GLib
+        from ai_linux import hotkey as hk
+        ctx = SimpleNamespace(settings={"hold_to_talk": False}, controller=mock.Mock())
+        h = SimpleNamespace(ctx=ctx, _closed=False, _session="/s", _pressed=False)
+        h._ours = lambda params: hk.Hotkey._ours(h, params)
+        params = GLib.Variant("(osta{sv})", ("/s", hk.SHORTCUT_ID, 0, {"activation_token": GLib.Variant("s", "tok")}))
+        hk.Hotkey._on_activated(h, None, None, None, None, None, params)
+        ctx.controller.toggle_listening.assert_called_once_with(token="tok")
+        ctx.settings["hold_to_talk"] = True
+        hk.Hotkey._on_activated(h, None, None, None, None, None, params)
+        ctx.controller.push_to_talk.assert_called_once_with(True, token="tok")

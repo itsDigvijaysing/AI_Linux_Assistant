@@ -166,6 +166,9 @@ class EngineClient:
     def listen_now(self) -> None:
         self._send({"cmd": "listen_now"})
 
+    def activation(self, token: str) -> None:
+        self._send({"cmd": "activation", "token": token})
+
     def playing_sample(self, path: str) -> None:
         self._send({"cmd": "playing_sample", "path": path})
 

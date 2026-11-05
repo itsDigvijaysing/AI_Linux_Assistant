@@ -362,12 +362,20 @@ model does everything (the charger default). Ollama 0.40.11 with the app's serve
 | Old code (`d7e1d7e`), Qwen3.5-4B | 46/58 | 47/58 | 16 / 10 | | 7/8 (old prompt) |
 | 3.1.3, Qwen3.5-4B | 52/58 | 53/58 | 16 / 10 | 0.77 / 1.01 s | 8/8 |
 | 3.1.3, Gemma 4 E4B | 53/58 | 55/58 | 2 / 9 | 0.40 / 0.90 s | 8/8 |
+| 3.1.4 (review fixes), Qwen3.5-4B | 53/58 | 55/58 | 16 / 10 | | not run |
 
 GPU memory with the model loaded: Qwen 3.9 GB, Gemma 4.7 GB of 6. "Yours" times include jiwo on the iGPU (~0.5 s).
 
-- **What the old code got wrong, fixed in 3.1.3:** six Todoist tasks added with the wrong words (the request itself,
-  "me", the misheard list name, a remark before it), facts saved from cut-off fragments, and a chat reply claiming an
-  action it can't take ("I will rename the project").
+- **What the old code got wrong:** six Todoist tasks added with the wrong words (the request itself, "me", the
+  misheard list name, a remark before it), facts saved from cut-off fragments, and a chat reply claiming an action it
+  can't take ("I will rename the project"). 3.1.3 passed these cases, but a code review (2026-11-03) found other
+  wordings of the same bugs; they were reworked on 2026-11-05 (ARCHITECTURE: Todoist, Knowledge, Prompts).
+- **2026-11-05 run (Qwen only, after the review fixes):** step median 0.73 s alone, 0.92 s with jiwo. Two prompt
+  tries failed first and were fixed: the clock time at the end of the user's message made Qwen end 22 replies with
+  "(1:33 AM)" and try to save "They are awake at 1:33 AM" (now only time questions get the clock, in the date line);
+  "say you can't do that yet" became "I can't tell a story yet" (now: only computer actions it lacks, no "yet").
+  Left: the eval's "no" to two "Did you mean ...?" questions, the trivial fact "They can read", and Qwen routing
+  "Create a task, uh to call my friend" and "Create a new task in tourists ..." to chat, where it says it can't.
 - **Gemma:** faster and surer (2 confirmations against 16 when it routes alone), but its two wrong actions were bold
   guesses (read the screen for a cut-off sentence, opened YouTube instead of searching it). Told a saved fact was
   wrong, it apologised and never called `forget`; Qwen deleted it. Saved no fact from fragments. One dictation kept a

@@ -43,3 +43,6 @@ CLAUDE.local.md
 
 # personal requests exported from history.db (bench/router/export_history.py)
 bench/data/review.jsonl
+# your own requests and dictations for bench/router/real_eval.py, and what the models answered
+bench/data/real_requests.json
+bench/results/real_*

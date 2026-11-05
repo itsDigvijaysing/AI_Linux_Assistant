@@ -20,8 +20,9 @@ and `engine` groups; `requirements-engine.txt` stays the engine's source of trut
   the speech and small models through `downloads` (the ones the user's settings pick; voices by loading
   `engine/tts.py` once). An embedded Python helper calls these modules, so there is no second copy of them.
 - Re-runs skip done steps (venv stamped with the requirements' hash); `--dry-run` writes nothing; settings are read
-  from a copy, never migrated. `uninstall.sh` keeps settings, history, knowledge, logs, models and the voices
-  (`~/.cache/supertonic3`) unless `--purge`, and never touches `~/.ollama`, a system `ollama.service` or apt packages.
+  from a copy, never migrated. `uninstall.sh` keeps settings, history, knowledge, logs, models, the voices
+  (`~/.cache/supertonic3`) and the cache (compiled OpenVINO models, slow to make again) unless `--purge`, and never
+  touches `~/.ollama`, a system `ollama.service` or apt packages.
 - Health finds a stopped managed Ollama in `ollama/<version>/bin` (it used to say "Not installed" until it started).
 
 ## Foundation (shared, owned by the lead; builders read, do not edit)
@@ -150,10 +151,16 @@ and `engine` groups; `requirements-engine.txt` stays the engine's source of trut
   update unless kept; the oldest goes when a 31st comes). The big model alone gets `remember` / `forget`
   (`tools.MEMORY_TOOLS`, family "assistant", not gated, never on the small model's routing menu) and the facts in its
   instructions, capped at 2400 characters, kept first. A fact the model saves while chatting must be grounded in what
-  was said (`knowledge.grounded`: half its own words, a shared 4-letter start counts, the user's name ignored), so a
-  misheard fragment can't become a fact ("I can breath" became "trouble breathing", 2026-10-31). `forget` deletes
-  every fact the request names in full, and the single best match otherwise; two equal vague matches delete nothing.
-  `user_name` stays a setting. The old `about_me` text is split
+  was said (`knowledge.grounded`: all the words of a one- or two-word fact, two thirds of a longer one; a shared
+  4-letter start counts; "user", the user's name and name/named/called don't count; and the part of the sentence
+  that says them must agree on "not", so "I don't have a cat" never saves "They have a cat"). A misheard fragment
+  can't become a fact ("I can breath" became "trouble breathing", 2026-10-31); a paraphrase ("kids" for "children")
+  isn't saved quietly either. One fact said two ways is kept once (`_same`: 80 % of the content words of the longer
+  one shared, not counting "user", the name or "not"), so "My sister is vegan" stays apart from "I am vegan"; a
+  newer fact that turns an old one round ("They eat meat" after "They don't eat meat") replaces it. `forget`
+  deletes the best match (`_fit`: the most of the request's words, then the fact the request names whole);
+  equally good matches go only when they are one fact stored twice, otherwise nothing goes. `user_name` stays a
+  setting. The old `about_me` text is split
   into kept facts once at start (`migrate_about_me`). UI: `ui/knowledge.py`, a sidebar entry under Preferences; the
   engine's `{"ev": "knowledge"}` refreshes it.
 - **Home** (`ui/pages/home.py`): one status row (bars in the `row` geometry, state, hint) with the controls on the
@@ -239,9 +246,11 @@ and `engine` groups; `requirements-engine.txt` stays the engine's source of trut
   Spans parse number words and halves ("an hour and a half" = 90 min); a bare hour already past ("at 5", 17:00) means
   the evening; "cancel the timer" with several running asks which (`which`: its length or message, or all).
   No time said ("set a timer", "remind me to stretch"): it asks how long, and the next request is the answer
-  (`Result.followup`, kept as `Brain.waiting` for `ANSWER_S`, 60 s; anything that isn't a length or a clock time drops
-  the question and is handled as usual). The turn carries `asks`, so in hotkey mode the mic stays open for the
-  follow-up window instead of closing (`Engine.asking`); wake and always modes have that window anyway. A typed
+  (`Result.followup`, kept as `Brain.waiting` for `ANSWER_S`, 20 s, the follow-up window; quick replies like "go to
+  sleep" come first; a no ("nah, forget it", `answers.gives_up`) closes it with "Okay, no timer."; anything else
+  that isn't a length or a clock time drops the question and is handled as usual). The turn carries `asks`, so in
+  hotkey mode the mic stays open for the follow-up window instead of closing (`Engine.asking`); wake and always modes
+  have that window anyway. A typed
   request's question doesn't open the mic: its answer is typed too.
 - **Voice and music** (`engine/tools.py`): "change your voice" (switch, another, a different, next) picks the next
   voice in `VOICES`, wrapping round; "default voice" picks SuperTonic F1. "Play some music" or "play a song" (`music`)
@@ -252,12 +261,17 @@ and `engine` groups; `requirements-engine.txt` stays the engine's source of trut
   left off every routing menu, so questions still reach the big model; called anyway they say how to turn it on.
   With it on, "play X on YouTube" (`search_web` with `play`) reads YouTube's results page (`web.first_video`, the
   first `videoRenderer`, so ads are skipped) and opens that video; off, offline or nothing found: the results page.
-- **Todoist** (`engine/todoist.py`, API v1, stdlib, 8 s timeout; tool `todoist`, family assistant, not gated): add
-  with Quick Add (Todoist reads the date from the sentence, so the model only picks the tool; "in tourists" and other
-  misheard "in Todoist" are cut; no words yet, "create a task for me": it asks "What should the task say?" and the
-  next reply is the task unless it is a no or a question), list today / tomorrow
-  / overdue / this week, complete after "Mark ... as done?" (`Tool.asks`, so an unsure router doesn't ask twice). On
-  the menus only while the engine holds a token. The token lives in the login keyring (`secret_store.py`); only the
+- **Todoist** (`engine/todoist.py`, API v1, stdlib, 8 s timeout; tool `todoist`; reading is free, adding and
+  completing go through the gate as `desktop.todoist` (`Tool.writes`), so they need actions on): add with Quick Add
+  (Todoist reads the date from the sentence, so the model only picks the tool). The request's own words never become
+  the task (`_td_add`: the verb, "a new task", "in Todoist", "for me", "please", "that I need to"); "in tourists" and
+  other misheard "in Todoist" are cut at either end; "don't", "how do I" and "can I" add nothing, but "why don't
+  you add" is a polite ask and adds; filler (um, uh) goes but "UM" stays. No words yet ("create a task for me"):
+  it asks "What should the task say?" and the answer within `ANSWER_S` is the task, except a no ("Okay, no
+  task."), a yes, thanks, a stall ("let me think") or a question; "Yes, call mom" is the task "call mom", and a real
+  task that starts like a no ("Cancel my Netflix") is still the task. List today / tomorrow / overdue / this week,
+  complete after "Mark ... as done?" (`Tool.asks`, so an unsure router doesn't ask twice). On the menus only
+  while the engine holds a token. The token lives in the login keyring (`secret_store.py`); only the
   `todoist_connected` flag is a setting, so the keyring is opened only for people who connected. The app sends it as
   `{"cmd": "secrets"}` (engine memory only, re-sent to every new engine by `Controller.secrets`). Independent of
   Web Access: saving a token is the opt-in.
@@ -315,13 +329,17 @@ and `engine` groups; `requirements-engine.txt` stays the engine's source of trut
   the name said over a reply while muted ends its window; `_settle` shows thinking while a request is answered (after
   a ring or a noise); the end of a reply shows thinking when the next request is already answered, and keeps
   dictation's window when the request was typed while dictating.
-- **Prompts** (`engine/brain.py`, 2026-11-03): chat (`SYSTEM`) says what Phoenix can do on request (`CAN`, Todoist
-  only while connected) and that the chat model itself can't act (it has no action tools: actions are routed before
-  it), that speech recognition mishears (ask when cut off or senseless, take the likely meaning when only vague), and
-  never to invent
-  tasks, files or results; facts are "to use only when it matters" and the name "only now and then". Steady rules
-  first, then facts, then the date with the part of day (no clock time: the prompt changes five times a day, so a
-  model that reuses its cache, like Gemma, keeps it). Screen questions get no personal facts; writing a reply gets
+- **Prompts** (`engine/brain.py`, 2026-11-05): chat (`SYSTEM`) says what Phoenix can do on request (`CAN`, Todoist
+  only while connected) and that the chat model itself can't act (actions are routed before it): for one of those
+  actions it says it didn't catch it; another computer action ("send an email") isn't something it can do; stories
+  and questions it answers ("can't do that yet" made Qwen refuse a story). Speech recognition mishears (ask
+  when cut off or senseless, take the likely meaning when only vague); never invent tasks, files or results; facts
+  are "to use only when it matters" and the name "only now and then". Steady rules first, then facts, then the date
+  with the part of day, so the prompt changes five times a day and a model that reuses its cache, like Gemma, keeps
+  it. A question about time ("is it past 9 yet?", `_ABOUT_TIME`) gets the clock time in place of the part of day:
+  in the user's message Qwen copied it into its replies and into facts ("They are awake at 1:33 AM"). Chat runs only
+  the tools it offered (memory ones for statements about the user); any other call it makes is dropped and it
+  answers instead. Screen questions get no personal facts; writing a reply gets
   only the name. `SUMMARY` uses only the tool's output and gives a count and the first few of a long list.
   `bench/router/real_eval.py` runs the Brain on your own requests (local cases, git-ignored) with actions faked.
 - Measurements and model choices: `bench/README.md`.
@@ -330,7 +348,14 @@ and `engine` groups; `requirements-engine.txt` stays the engine's source of trut
 - Routing: the Brain was run end to end on 55 of the user's real requests on 2026-11-03 (`bench/README.md`, last
   section); the 528-request set hasn't been re-run on today's tool menu. A changed default mic needs nothing: check
   it live.
-- A browser opened by a request can land behind other windows (GNOME needs an xdg-activation token).
+- Windows opened by a request (2026-11-05): GNOME raises a window only with an xdg-activation token. The hotkey's
+  token (the GlobalShortcuts portal's `activation_token`) and, for typed requests, GTK's own
+  (`controller.launch_token`) go to the engine (`{"cmd": "activation"}`), and the first `setsid` launch of the turn
+  gets it as `XDG_ACTIVATION_TOKEN` / `DESKTOP_STARTUP_ID` (checked: `xdg-open` passes it on to the handler). A wake
+  word gives no input to tie a token to, so GTK's token there can't raise a window; GNOME should show its "is ready"
+  notice instead. Not checked live yet. Apps that start over D-Bus (Files, Text Editor) never see the env token
+  through `xdg-open` or `gtk-launch` (gtk-launch sends its own, which can't raise one); only `gapplication launch`
+  passes it on (tested with a fake app). Switch to that if they open behind.
 - A bare "tell me the story" still gets "what kind of story?" from both big models.
 - Laya: uploaded to `itsDigvijaysing/laya-typed-decisions-openvino` (commit `c1014fc`, pinned); one full download
   check through the Models page is still to do (it was cut off by a weak connection).

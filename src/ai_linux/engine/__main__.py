@@ -3,7 +3,7 @@
 app -> engine: {"cmd": "settings", "values": {...}} (first line, then on every change) · "listen_now" ·
   {"cmd": "ptt", "pressed": bool} · "cancel" · {"cmd": "text", "text": str} ·
   {"cmd": "confirm_reply", "id": str, "allowed": bool} · {"cmd": "secrets", "values": {name: token}} ·
-  {"cmd": "cancel_timer", "id": str} · "quit"
+  {"cmd": "cancel_timer", "id": str} · {"cmd": "activation", "token": str} · "quit"
 engine -> app: hello · state · level · turn · notice · confirm · followup · power · model · voice
 """
 
@@ -66,6 +66,8 @@ def main() -> int:
             break
         elif engine is None:
             continue
+        elif cmd == "activation":
+            engine.set_activation(str(msg.get("token") or ""))
         elif cmd == "listen_now":
             engine.listen_now()
         elif cmd == "playing_sample":

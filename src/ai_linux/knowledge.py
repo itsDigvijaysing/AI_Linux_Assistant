@@ -61,7 +61,10 @@ def _key(text: str) -> str:
 _COMMON = {"they", "them", "their", "theirs", "themselves", "they're", "they've", "they'd", "they'll", "i", "me", "my",
            "mine", "is", "are", "was", "were", "be", "been", "am", "has", "have", "had", "do", "does", "did", "the",
            "a", "an", "to", "of", "and", "or", "in", "on", "at", "for", "with", "that", "this", "it", "its", "about",
-           "forget", "remember", "please", "you", "can"}
+           "forget", "remember", "please", "you", "can", "user", "user's", "users", "person", "person's", "i'm", "i've",
+           "i'd", "i'll"}
+_NOT = re.compile(r"not|never|no|none|nothing|nobody|neither|nor|without|cannot|.+n't")
+_FRAME = {"name", "named", "called", "also", "really", "very"}  # words the model adds when rewording
 
 
 def _content(text: str) -> set[str]:
@@ -73,26 +76,58 @@ def _overlap(a: str, b: str) -> float:
     return len(wa & wb) / max(1, min(len(wa), len(wb))) if wa and wb else 0.0
 
 
-_THEM = {"user", "user's", "users", "person", "person's"}
+def _fit(request: str, fact: str) -> tuple[float, float, bool]:
+    """How well a forget request fits a fact: word overlap, then how much of the request it covers, then whole."""
+    wa, wb = _content(request), _content(fact)
+    return _overlap(request, fact), len(wa & wb) / max(1, len(wa)), bool(wb) and wb <= wa
 
 
-def grounded(fact: str, heard: str, ignore: set[str] = frozenset()) -> bool:
-    """At least half the fact's own words were said (a shared 4-letter start counts: live/lives). A misheard
-    fragment once became a health fact the model brought up in every reply."""
-    words = _content(fact) - _THEM - {w.lower() for w in ignore}
-    said = _content(heard)
-    if not words:
-        return False
-    hit = sum(any(w == h or (len(w) >= 4 and len(h) >= 4 and w[:4] == h[:4]) for h in said) for w in words)
-    return hit * 2 >= len(words)
+def _same(a: str, b: str, names: set[str] = frozenset()) -> bool:
+    """The same fact reworded: most words of both match, not counting the user's name or "not"."""
+    wa, wb = ({w for w in _content(t) - names if not _NOT.fullmatch(w)} for t in (a, b))
+    if not wa or not wb:
+        return _key(a) == _key(b)
+    return len(wa & wb) / max(len(wa), len(wb)) >= 0.8
+
+
+def _turned(words: list[str]) -> bool:
+    return any(_NOT.fullmatch(w) for w in words)
+
+
+def _clauses(text: str):
+    for part in re.split(r"[,.;:!?]|\bbut\b", text.lower()):
+        words = _key(part).split()
+        if words[:1] in (["no"], ["nope"], ["nah"]):  # "No I live in Pune": a reply, not a "not"
+            words = words[1:]
+        if words:
+            yield words
+
+
+def _same_word(a: str, b: str) -> bool:
+    return a == b or (len(a) >= 4 and len(b) >= 4 and a[:4] == b[:4])  # live/lives
+
+
+def grounded(fact: str, heard: str, ignore=()) -> bool:
+    """The fact's words were said (all of 1-2 words, two thirds of more), with the same "not"."""
+    skip = _COMMON | _FRAME | {t for name in ignore for t in _key(str(name)).split()}
+    words = {w for w in _key(fact).split() if w not in skip and not _NOT.fullmatch(w)}
+    found, turned = set(), False
+    for clause in _clauses(heard):
+        got = {w for w in words if any(_same_word(w, h) for h in clause if h not in _COMMON)}
+        if got:
+            found |= got
+            turned = turned or _turned(clause)
+    need = len(words) if len(words) <= 2 else -(-2 * len(words) // 3)
+    return bool(words) and len(found) >= need and turned == _turned(_key(fact).split())
 
 
 class Knowledge:
     """Reads the file again whenever it changed on disk, so both processes see each other's edits."""
 
-    def __init__(self, path: Path | str = KNOWLEDGE_FILE, on_change=None):
+    def __init__(self, path: Path | str = KNOWLEDGE_FILE, on_change=None, names=None):
         self.path = Path(path)
         self.on_change = on_change
+        self.names = names  # the user's name, ignored when comparing
         self._facts: list[Fact] = []
         self._stamp: tuple | None = None
 
@@ -180,9 +215,11 @@ class Knowledge:
         if len(_key(text)) < 3:
             return None, "That is too short to remember."
         with self._edit() as now:
-            same = next((f for f in self._facts if _key(f.text) == _key(text) or _overlap(f.text, text) >= 0.8), None)
+            names = self._name_words()
+            same = next((f for f in self._facts if _key(f.text) == _key(text) or _same(f.text, text, names)), None)
             if same is not None:  # the same fact, or one saying more about it: keep the fuller wording
-                if len(_content(text)) > len(_content(same.text)):
+                flipped = _turned(_key(text).split()) != _turned(_key(same.text).split())  # "now they eat meat"
+                if flipped or len(_content(text)) > len(_content(same.text)):
                     same.text = text
                 same.updated = now
                 same.kept = same.kept or kept
@@ -219,20 +256,24 @@ class Knowledge:
         with self._edit():
             self._facts = [f for f in self._facts if f.kept]
 
+    def _name_words(self) -> set[str]:
+        try:
+            return set(_key(str(self.names() or "")).split()) if self.names is not None else set()
+        except Exception:
+            return set()
+
     def forget(self, text: str) -> list[str]:
-        """Delete the one fact that best matches ``text`` by its own words; returns what was forgotten.
-        Nothing is deleted when two facts match equally well: the caller asks which."""
+        """Delete the fact that best matches ``text``; returns what went. A tie goes only if it is one fact twice."""
         with self._edit():
-            named = [f for f in self._facts if _content(f.text) and _content(f.text) <= _content(text)]
-            if len(named) > 1:  # the request names each of them in full, so it isn't vague
-                self._facts = [f for f in self._facts if f not in named]
-                return [f.text for f in named]
-            scored = sorted(((_overlap(text, f.text), f) for f in self._facts), key=lambda x: -x[0])
-            if not scored or scored[0][0] < 0.6 or (len(scored) > 1 and scored[1][0] == scored[0][0]):
+            scored = [(_fit(text, f.text), f) for f in self._facts]
+            top = max((score for score, _ in scored), default=(0.0, 0.0, False))
+            best = [f for score, f in scored if score == top]
+            names = self._name_words()
+            if top[0] < 0.6 or any(not _same(a.text, b.text, names) for a in best for b in best):
                 return []
-            gone = scored[0][1]
-            self._facts = [f for f in self._facts if f is not gone]
-            return [gone.text]
+            gone = {f.id for f in best}
+            self._facts = [f for f in self._facts if f.id not in gone]
+            return [f.text for f in best]
 
 
 def migrate_about_me(settings, store: Knowledge) -> None:

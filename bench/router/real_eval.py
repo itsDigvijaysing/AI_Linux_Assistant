@@ -107,15 +107,28 @@ def make_brain(model: str, profile: str, url: str, tmp: Path):
     return b, env, asked, want_now
 
 
+def fake_todoist() -> list[str]:
+    """Fake Todoist with fixed tasks; returns the closed ids. A real API call fails."""
+    closed = []
+
+    def offline(*a, **kw):
+        raise RuntimeError("the eval never calls the real Todoist")
+    T.todoist._call = offline
+    T.todoist.quick_add = lambda token, text, base=None: {"id": "t9", "content": text}
+    T.todoist.tasks = lambda token, query, limit=50, base=None: [
+        {"id": f"t{i}", "content": c} for i, c in enumerate(("Buy milk", "Call mom", "Renew passport"), 1)]
+    T.todoist.close = lambda token, task_id, base=None: closed.append(task_id)
+    return closed
+
+
 def run_cases(model: str, profile: str, url: str, only: list[str]) -> list[dict]:
     data = json.loads(CASES.read_text())
-    T.todoist.quick_add = lambda token, text: {"content": text}
-    T.todoist.tasks = lambda token, query: [{"content": c} for c in ("Buy milk", "Call mom", "Renew passport")]
+    fake_todoist()
     brain_mod.TOOLS = tuple(t if t.name in REAL else dataclasses.replace(t, run=fake_run(t.name)) for t in T.TOOLS)
     rejected = []
     real_grounded = getattr(brain_mod, "grounded", None)  # older code has no check: then nothing is blocked
 
-    def spy(fact, heard, ignore=frozenset()):
+    def spy(fact, heard, ignore=()):
         ok = real_grounded(fact, heard, ignore)
         if not ok:
             rejected.append(fact)

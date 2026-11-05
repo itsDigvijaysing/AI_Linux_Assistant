@@ -132,12 +132,12 @@ class Uninstall(_Home):
             h / ".local/share/icons/hicolor/symbolic/apps" / f"{ICON}-symbolic.svg",
             h / ".config/autostart" / f"{ICON}.desktop",
             data / "app/src/ai_linux/__init__.py", data / "venv/bin/python", data / "ollama/0.40.11/bin/ollama",
-            h / ".cache/ai-linux/openvino/blob",
         ]
         self.kept = [
             config / "app.json", data / "history.db", data / "knowledge.json",
             data / "models/ASR/silero_vad_16k_op15.onnx", h / ".local/state/ai-linux/logs/engine.log",
             h / ".cache/supertonic3/onnx/x",
+            h / ".cache/ai-linux/openvino/blob",  # compiled models: slow to make again, like the models
         ]
         self.untouched = [h / ".ollama/models/manifests/x", h / ".cache/huggingface/hub/x",
                           h / ".local/share/icons/hicolor/48x48/apps/other.png"]

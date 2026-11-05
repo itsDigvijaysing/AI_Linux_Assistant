@@ -130,8 +130,9 @@ class Executor:
         timeout: float = _DEFAULT_TIMEOUT,
         confirm: SyncConfirm | None = None,
         resource_caps: bool = True,
+        env: dict[str, str] | None = None,
     ) -> dict:
-        """Run a fixed argv list (shell=False) for a typed tool, through the same guards.
+        """Run a fixed argv list (shell=False) for a typed tool, through the same guards. ``env`` adds variables.
 
         The denylist still runs against the joined form, so even a typed tool cannot assemble a
         catastrophic command.
@@ -149,8 +150,8 @@ class Executor:
         if resource_caps and _systemd_run_available():
             wrapped = ["systemd-run", "--user", "--scope", "-q", "--collect",
                        *_SCOPE_CAP_PROPS, "-p", f"RuntimeMaxSec={int(timeout) + 2}", *argv]
-            return self._spawn(wrapped, timeout, shell=False)
-        return self._spawn(argv, timeout, shell=False)
+            return self._spawn(wrapped, timeout, shell=False, env=env)
+        return self._spawn(argv, timeout, shell=False, env=env)
 
     def launch_app(
         self,
@@ -183,11 +184,11 @@ class Executor:
         return {"returncode": 0, "stdout": f"launched {app_id}", "stderr": ""}
 
     @staticmethod
-    def _spawn(cmd, timeout: float, *, shell: bool) -> dict:
+    def _spawn(cmd, timeout: float, *, shell: bool, env: dict[str, str] | None = None) -> dict:
         try:
             proc = subprocess.run(
                 cmd, shell=shell, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
-                timeout=timeout, cwd=_HOME,
+                timeout=timeout, cwd=_HOME, env={**os.environ, **env} if env else None,
             )
         except subprocess.TimeoutExpired:
             return {"error": f"command timed out after {timeout}s"}

@@ -11,7 +11,6 @@ from __future__ import annotations
 import datetime
 import os
 import re
-import shlex
 import shutil
 import threading
 import time
@@ -22,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from ai_linux.engine import apps as appdb
-from ai_linux.engine import todoist, web
+from ai_linux.engine import answers, todoist, web
 from ai_linux.engine.timers import spoken_span
 from ai_linux.paths import REPO_ROOT, STATE_DIR
 from ai_linux.safety.gate import ConfirmRequest
@@ -40,7 +39,7 @@ class Result:
     summarise: bool = False  # the big model turns `output` into the spoken reply
     speak: bool | None = None  # True: always say it, even when finished actions only get a sound
     cue: str = ""  # the sound instead of "ok" / "fail"
-    followup: Callable[[str], dict | None] | None = None  # it asked: the next thing said as its args, or None
+    followup: Callable[[str], dict | str | None] | None = None  # answer -> args, a closing reply, or None
 
 
 @dataclass
@@ -61,6 +60,7 @@ class Env:
     running: Callable[[str], bool] = appdb.running  # is a program with this file name running
     on_bus: Callable[[str], bool] = appdb.on_bus  # does a running app own this D-Bus name
     secret: Callable[[str], str | None] = lambda name: None  # tokens the app read from the user's keyring
+    activation: Callable[[], str | None] | None = None  # activation token, usable once
 
 
 @dataclass(frozen=True)
@@ -120,10 +120,14 @@ def _result(r: dict, say: str, fail: str) -> Result:
 
 def _argv(env: Env, tool: str, argv: list[str], say: str, fail: str, args: dict | None = None,
           detach: bool = False) -> Result:
+    kw = {}
     if detach:
         argv = ["setsid", "-f", *argv]
+        token = env.activation() if env.activation is not None else None
+        if token:  # without it GNOME opens the window behind the others
+            kw["env"] = {"XDG_ACTIVATION_TOKEN": token, "DESKTOP_STARTUP_ID": token}
     r = env.executor.run_argv(argv, tool_name=f"desktop.{tool}", args=args or {}, confirm=env.confirm,
-                              resource_caps=not detach)
+                              resource_caps=not detach, **kw)
     return _result(r, say, fail)
 
 
@@ -1011,8 +1015,10 @@ def _which_timers(which: str, items: list[dict]) -> list[dict]:
     return [it for it in items if said & set(re.findall(r"[a-z']{3,}", str(it.get("message") or "").lower()))]
 
 
-def _timer_answer(message: str, text: str) -> dict | None:
-    """The reply to "How long?": the timer's args, or None when it is something else (a new request is its own)."""
+def _timer_answer(message: str, text: str) -> dict | str | None:
+    """Reply to "How long?": the timer's args, a closing reply for a no, or None (a new request)."""
+    if answers.gives_up(text):
+        return "Okay, no reminder." if message else "Okay, no timer."
     if _SET_START.search(text):
         return None
     seconds, at = span_seconds(text), _clock(text)
@@ -1142,35 +1148,66 @@ _TD_DONE = [
     re.compile(_TD_ASK + r"(?:complete|finish|close)\s+(?:the\s+|my\s+)?(?:todoist\s+)?task\s+(.+?)" + _TD_TAIL),
     re.compile(_TD_ASK + rf"(?:complete|finish)\s+(.+?)\s+(?:in|on)\s+(?:my\s+)?{_TD_LIST}[.!?]*$"),
 ]
-_TD_ADD = re.compile(_TD_ASK + r"(?:add|put|create|make|write down|note down)\s+(.+?)\s+(?:to|on|in|into|onto)\s+"
-                     rf"(?:my\s+|the\s+)?{_TD_LIST}\b\s*(.*?)[.!?]*$")
-_TD_NEW = re.compile(_TD_ASK + r"(?:add|create|make|new)\s+(?:a\s+)?(?:new\s+)?(?:todoist\s+)?task\s+"
-                     r"(?:to\s+|called\s+|named\s+|for\s+)?(.+?)[.!?]*$")
-_TD_BARE = re.compile(r"(?i)\b(?:add|create|make)\s+(?:a\s+)?(?:new\s+)?(?:todoist\s+)?task"
-                      r"(?:\s+for\s+me)?(?:\s+please)?[.!?]*$")  # no words yet: run_todoist asks for them
-# "in Todoist" as speech recognition heard it, before the words of the task
-_TD_IN = re.compile(r"(?i)^(?:in|on|to|into)\s+(?:my\s+|the\s+)?(?:todoist|tourists?|to\s+do\s+is|to-?\s?do(?:\s+list)?|"
-                    r"task\s+list)\s+(?:to\s+|that\s+)?")
-_TD_HOW = re.compile(r"(?i)(?:how|why|what|when|where|do|does|is|should i|can i|could i)\b")  # about tasks
-_TD_NOTHING = re.compile(r"(?i)(?:for\s+)?(?:me|us|please|now|right now)")
+# "add (a task) (to Todoist) <words>": everything but the words is cut.
+_TD_FILLER = re.compile(r"(?<![\w'-])(?:[Uu]h-huh|[Mm]m-hmm|[Uu]hm|[Uu]h|[Uu]m|[Ee]rm)(?![\w'-]),?")  # not "UM"
+_TD_VERB = re.compile(r"(?i)\b(?:add|put|create|make|write down|note down|jot down)\b")
+_TD_NOUN = re.compile(r"(?i)^(?:a\s+|an\s+|one\s+|another\s+|the\s+)?(?:new\s+)?(?:todoist\s+)?"
+                      r"(?:task|to-?\s?do|item)\b")
+_TD_WHERE = r"(?:in|on|to|into|onto)\s+(?:my\s+|the\s+)?"
+_TD_NAMED = re.compile(rf"(?i)\b{_TD_WHERE}(?:todoist|to-?\s?do\s+list|task\s+list)(?:\s+app)?\b")
+_TD_HEARD = r"(?:tourists?|to\s+do\s+is|to-?\s?do)"  # "in Todoist" as speech recognition heard it
+_TD_HEARD_START = re.compile(rf"(?i)^{_TD_WHERE}{_TD_HEARD}\b")
+_TD_HEARD_END = re.compile(rf"(?i)\b{_TD_WHERE}{_TD_HEARD}\W*$")
+# No "to" here: "to tourists" can be the task itself.
+_TD_HEARD_END_IN = re.compile(rf"(?i)\b(?:in|on|into|onto)\s+(?:my\s+|the\s+)?{_TD_HEARD}\W*$")
+_TD_NOT = re.compile(r"(?i)\b(?:don'?t|do not|never|not|no need to|how|why)\b"
+                     r"|\b(?:can|could|should|do|does|may|shall)\s+(?:i|we)\b")  # "don't add...", "how do I add..."
+_TD_WHY_NOT = re.compile(r"(?i)\bwhy\s+(?:don'?t|do\s+not)\s+(?:you|we)\b|\bwhy\s+not\b")  # a polite ask
+_TD_POLITE = re.compile(r"(?i)^(?:[,:;-]\s*|(?:for\s+(?:me|us)|please|right now|now|quickly)\b[,\s]*)+")
+_TD_POLITE_END = re.compile(r"(?i)[,\s]*\b(?:for\s+(?:me|us)|please|right now|now|thanks|thank you)\W*$")
+_TD_LEAD = re.compile(r"(?i)^(?:to|called|named|saying|that says|which says|about|for"
+                      r"|that(?:\s+(?:i|we)\s+(?:need|have|must|should|want|got)(?:\s+to)?)?)\s+")
+_TD_PRONOUN = re.compile(r"(?i)(?:it|that|this|them|these|those|something|one)")
 _TD_ASKS = re.compile(r"(?i)\b(?:what|what's|whats|which|show|list|read|any|tell me|do i have|are there|how many)\b")
 _TD_ITEMS = re.compile(r"(?i)\b(?:todoist|to-?do(?:\s+list)?|tasks?)\b")
 
 
+def _td_words(rest: str, noun: bool) -> str:
+    """The task's words after "add a task"; "" when only the list name or "please" is left."""
+    words = _TD_NAMED.sub(" ", rest)
+    words = _TD_POLITE.sub("", _TD_HEARD_START.sub("", _TD_POLITE.sub("", words.strip())).strip())
+    words = _TD_LEAD.sub("", words, count=1)
+    words = (_TD_HEARD_END_IN if noun else _TD_HEARD_END).sub("", words)  # after "a task", "to tourists" stays
+    while (cut := _TD_POLITE_END.sub("", words)) != words:
+        words = cut
+    words = " ".join(words.split()).strip(" ,.;:!?\"'“”‘’")
+    return "" if _TD_PRONOUN.fullmatch(words) else words
+
+
+def _td_add(t: str) -> dict | None | bool:
+    """{"action": "add", ...}, None when this isn't an add, False when they said not to or asked how."""
+    for verb in _TD_VERB.finditer(t):
+        rest = t[verb.end():].strip()
+        noun = _TD_NOUN.match(rest)
+        if noun is None and not (_TD_NAMED.search(rest) or _TD_HEARD_END.search(rest)):
+            continue  # "add a timer": try the next verb
+        if _TD_NOT.search(_TD_WHY_NOT.sub(" ", re.split(r"[.?!,;:]", t[:verb.start()])[-1])):
+            return False
+        return {"text": _td_words(rest[noun.end():] if noun else rest, noun is not None), "action": "add"}
+    return None
+
+
 def _p_todoist(text: str, env: Env) -> dict | None:
     """Spoken Todoist requests; the words to add go to Quick Add as said (it reads the date itself)."""
-    t = " ".join(re.sub(r"(?i)\b(?:uh|um|erm)\b,?", " ", text).split())
+    t = " ".join(_TD_FILLER.sub(" ", text).split())
     t = re.sub(r"(?i)\btask\s*,\s*", "task ", t)  # "Create a task, uh to call my friend"
     for pat in _TD_DONE:
         m = pat.match(t)
         if m:
             return {"task": m.group(1).strip(), "action": "complete"}
-    m = _TD_ADD.match(t) or _TD_NEW.match(t)
-    if m:
-        words = _TD_IN.sub("", " ".join(g.strip() for g in m.groups() if g and g.strip())).strip()
-        return {"text": "" if _TD_NOTHING.fullmatch(words) else words, "action": "add"}
-    if _TD_BARE.search(t) and not _TD_HOW.match(t):
-        return {"text": "", "action": "add"}
+    add = _td_add(t)
+    if add is not None:
+        return add or None
     if _TD_ASKS.search(t) and _TD_ITEMS.search(t):
         low = t.lower()
         when = next((w for w in ("overdue", "tomorrow", "week") if re.search(rf"\b{w}\b", low)), "today")
@@ -1200,13 +1237,24 @@ def _todoist_find(token: str, want: str) -> dict | None:
     return best[1] if best[0] else None
 
 
-_TD_NOT_TASK = re.compile(r"(?i)^(?:no|nope|cancel|stop|never ?mind|forget it|nothing|leave it)\b|\?\s*$")
+_ANSWER_LEAD = re.compile(r"(?i)^(?:(?:oh|um|uh|erm|hmm|hm|well|so|okay|ok|yes|yeah|yep|sure|alright|no|nope|"
+                          r"actually)\b[,.!\s]*)+")
+_NOT_AN_ANSWER = {"thanks", "thank you", "thank you so much", "cool", "great", "fine", "good", "hmm", "hm", "mm",
+                  "please", "let me think", "let me see", "one second", "one moment", "just a second"}
 
 
-def _task_answer(text: str) -> dict | None:
-    """The reply to "What should the task say?": the task, unless it is a change of mind or a new question."""
-    words = text.strip().rstrip(".!")
-    return None if not words or _TD_NOT_TASK.search(words) else {"action": "add", "text": words}
+def _task_answer(text: str) -> dict | str | None:
+    """Reply to "What should the task say?": the task, a closing reply for a no, or None (yes, thanks, a question)."""
+    said = " ".join(str(text or "").split())
+    if not said or said.endswith("?"):
+        return None
+    if answers.gives_up(said):
+        return "Okay, no task."
+    words = " ".join(_TD_FILLER.sub(" ", _ANSWER_LEAD.sub("", said)).split()).strip(" ,.;:!\"'“”‘’")
+    w = answers.words(words)
+    if not words or w in _NOT_AN_ANSWER or w in answers.YES or _TD_PRONOUN.fullmatch(words):  # "yes please"
+        return None
+    return {"action": "add", "text": words}
 
 
 def run_todoist(a: dict, env: Env) -> Result:

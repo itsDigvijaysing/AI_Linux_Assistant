@@ -68,7 +68,7 @@ recognition, voice and small router models (about 4 GB of downloads in all, chec
 update; `--dry-run` shows what it would do, `--help` lists the options. Then open Phoenix from the app grid: the first
 start walks through the microphone and the listening mode. Pick the big model on the Models page.
 
-`scripts/uninstall.sh` removes Phoenix and keeps your settings, history and models; `--purge` deletes those too.
+`scripts/uninstall.sh` removes Phoenix and keeps your settings, history, models and cache; `--purge` deletes those too.
 
 By hand, for development (`scripts/install.sh --link` does the same and runs the app from the checkout):
 

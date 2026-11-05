@@ -16,6 +16,18 @@ from gi.repository import GLib, GObject
 from ai_linux.state import ACTIVE_STATES, AssistantState, Bus, ToolCall, Turn
 
 log = logging.getLogger(__name__)
+ACTIVATION_S = 5.0  # a hotkey token this recent is kept for the turn
+
+
+def launch_token() -> str | None:
+    """GTK's activation token: GNOME raises a window with it only right after user input."""
+    try:
+        from gi.repository import Gdk
+        display = Gdk.Display.get_default()
+        return (display.get_app_launch_context().get_startup_notify_id(None, []) or None) if display else None
+    except Exception:
+        log.debug("no activation token", exc_info=True)
+        return None
 
 
 class Controller(GObject.Object):
@@ -27,6 +39,19 @@ class Controller(GObject.Object):
         self.demo: DemoDriver | None = None
         self.on_confirm = None  # (event dict, respond(bool)) -> None, set by the app
         self.secrets: dict[str, str] = {}  # tokens from the keyring, re-sent whenever the engine starts
+        self._token_at = -math.inf
+        bus.connect("state-changed", self._on_state)
+
+    def _activation(self, token: str | None) -> None:
+        """Lets the window this turn opens come to the front."""
+        if token and self.engine is not None:
+            self._token_at = time.monotonic()
+            self.engine.activation(token)
+
+    def _on_state(self, _bus, state: str, _detail: str) -> None:
+        if state == AssistantState.LISTENING and self.engine is not None and \
+                time.monotonic() - self._token_at > ACTIVATION_S:  # wake word: no hotkey token
+            self._activation(launch_token())
 
     def _ensure_engine(self) -> None:
         if self.engine is None:
@@ -107,20 +132,23 @@ class Controller(GObject.Object):
         elif self.bus.state == AssistantState.MUTED:
             self.bus.set_state(AssistantState.IDLE)
 
-    def toggle_listening(self) -> None:
+    def toggle_listening(self, token: str | None = None) -> None:
         """Hotkey / tray: start a turn now, or cancel the one in progress."""
         if self.bus.state in ACTIVE_STATES:
             self.cancel()
         elif self.engine is not None:
+            self._activation(token)
             self.engine.listen_now()
         elif self.demo is not None:
             self.demo.run_turn()
 
-    def push_to_talk(self, pressed: bool) -> None:
+    def push_to_talk(self, pressed: bool, token: str | None = None) -> None:
         if self.engine is not None:
+            if pressed:
+                self._activation(token)
             self.engine.push_to_talk(pressed)
         elif pressed:
-            self.toggle_listening()
+            self.toggle_listening(token)
 
     def new_session(self) -> None:
         """The model starts fresh and Home empties; History keeps every turn."""
@@ -158,6 +186,7 @@ class Controller(GObject.Object):
         if not text:
             return
         if self.engine is not None:
+            self._activation(launch_token())  # fresh input, so GNOME accepts it
             self.engine.submit_text(text)
         elif self.demo is not None:
             self.demo.run_turn(text=text)

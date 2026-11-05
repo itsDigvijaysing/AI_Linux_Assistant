@@ -5,11 +5,12 @@ from __future__ import annotations
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from ai_linux.controller import Controller  # noqa: E402
-from ai_linux.state import Bus, Turn  # noqa: E402
+from ai_linux.state import AssistantState, Bus, Turn  # noqa: E402
 
 
 class FakeHistory:
@@ -145,3 +146,33 @@ class EngineLogTests(unittest.TestCase):
         (self.dir / "engine.log").write_text("before\n")
         self.copy(["after\n"])
         self.assertEqual((self.dir / "engine.log").read_text(), "before\nafter\n")
+
+
+class ActivationTests(unittest.TestCase):
+    """GNOME brings a window forward only with an activation token, so each turn hands the engine one."""
+
+    def setUp(self):
+        self.bus = Bus()
+        self.c = Controller(FakeSettings(), self.bus)
+        self.c.engine = mock.Mock()
+        self.gtk = mock.patch("ai_linux.controller.launch_token", return_value="gtk-tok").start()
+        self.addCleanup(mock.patch.stopall)
+
+    def test_the_hotkeys_token_goes_with_the_turn_it_starts(self):
+        self.c.toggle_listening(token="portal-tok")
+        self.bus._set_state(AssistantState.LISTENING, "")
+        self.c.engine.activation.assert_called_once_with("portal-tok")  # the portal's token can raise a window
+        self.c.engine.listen_now.assert_called_once_with()
+
+    def test_a_held_hotkey_sends_its_token_on_the_press(self):
+        self.c.push_to_talk(True, token="portal-tok")
+        self.c.push_to_talk(False)
+        self.c.engine.activation.assert_called_once_with("portal-tok")
+
+    def test_a_wake_word_turn_gets_gtks_token(self):
+        self.bus._set_state(AssistantState.LISTENING, "")
+        self.c.engine.activation.assert_called_once_with("gtk-tok")
+
+    def test_typed_text_gets_gtks_token_first(self):
+        self.c.submit_text("open example.com")
+        self.assertEqual([c[0] for c in self.c.engine.method_calls], ["activation", "submit_text"])

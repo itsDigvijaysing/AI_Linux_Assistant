@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Removes Phoenix for the current user. Keeps settings, history, knowledge, logs, models and voices unless --purge.
+# Removes Phoenix for the current user. Keeps settings, history, knowledge, logs, models, voices and the cache
+# (compiled models) unless --purge.
 #
 #   scripts/uninstall.sh [--dry-run] [--yes] [--purge]
 #
@@ -12,10 +13,10 @@ usage() {
 Usage: scripts/uninstall.sh [options]
 
 Removes Phoenix: the launcher, the app-grid entry, the start-at-login entry, the app copy, the speech
-engine's environment, Phoenix's own Ollama and the cache. Your settings, history, knowledge, logs and
-downloaded models stay, so installing again picks up where you left off.
+engine's environment and Phoenix's own Ollama. Your settings, history, knowledge, logs, downloaded models
+and the cache stay, so installing again picks up where you left off.
 
-  --purge      also delete settings, history, knowledge, logs, downloaded models and the voices
+  --purge      also delete settings, history, knowledge, logs, downloaded models, the voices and the cache
   --dry-run    print what would be removed and change nothing
   --yes        don't ask before removing
   -h, --help   show this help
@@ -74,19 +75,19 @@ remove() {
 
 size() { du -sh -- "$1" 2>/dev/null | cut -f1; }
 
-# Everything we installed: launchers, code, the engine's environment, our Ollama build and caches.
+# Everything we installed: launchers, code, the engine's environment and our Ollama build.
 targets=("$ENTRY" "$AUTOSTART")
 shopt -s nullglob
 icons="$DATA_HOME/icons/hicolor"
 targets+=("$icons"/*/apps/"$ICON_NAME".png "$icons"/*/apps/"$ICON_NAME".svg "$icons"/*/apps/"$ICON_NAME"-symbolic.svg)
-targets+=("$DATA/app" "$DATA/app.new" "$DATA/app.old" "$DATA/venv" "$DATA"/venv.old-* "$DATA/ollama" "$CACHE")
+targets+=("$DATA/app" "$DATA/app.new" "$DATA/app.old" "$DATA/venv" "$DATA"/venv.old-* "$DATA/ollama")
 shopt -u nullglob
 # Only our own link: never a different program of the same name.
 if [[ -L "$LAUNCHER" && "$(readlink -- "$LAUNCHER")" == */bin/ai-linux-app ]]; then
     targets+=("$LAUNCHER")
 fi
 if ((PURGE)); then
-    targets+=("$CONFIG" "$DATA" "$STATE" "$VOICES")
+    targets+=("$CONFIG" "$DATA" "$STATE" "$VOICES" "$CACHE")
 fi
 
 present=()
@@ -105,10 +106,10 @@ else
     printf '\nNothing of Phoenix is installed for this user.\n'
 fi
 if ((PURGE)); then
-    printf '\n--purge: your settings, history, knowledge, logs and downloaded models and voices are deleted too.\n'
+    printf '\n--purge: your settings, history, knowledge, logs, downloaded models, voices and cache are deleted too.\n'
 else
     printf '\nKept (delete with --purge):\n'
-    for path in "$CONFIG" "$DATA/history.db" "$DATA/knowledge.json" "$DATA/models" "$STATE" "$VOICES"; do
+    for path in "$CONFIG" "$DATA/history.db" "$DATA/knowledge.json" "$DATA/models" "$STATE" "$VOICES" "$CACHE"; do
         [[ -e "$path" ]] && printf '  %s (%s)\n' "$path" "$(size "$path")"
     done
 fi

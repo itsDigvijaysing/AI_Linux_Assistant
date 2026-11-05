@@ -447,3 +447,33 @@ class RequestFixTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ActivationTests(unittest.TestCase):
+    """What a turn opens gets that turn's activation token, or GNOME opens it behind other windows."""
+
+    def test_the_first_thing_opened_gets_the_token(self):
+        class Seen(Runs):
+            def __init__(self):
+                super().__init__()
+                self.envs = []
+
+            def run_argv(self, argv, *, env=None, **kw):
+                self.envs.append(env)
+                return super().run_argv(argv, **kw)
+        tokens = iter(["tok-1"])
+        e = env(executor=Seen(), activation=lambda: next(tokens, None))
+        T.run_open({"target": "example.com"}, e)
+        T.run_open({"target": "example.org"}, e)
+        self.assertEqual(e.executor.envs, [{"XDG_ACTIVATION_TOKEN": "tok-1", "DESKTOP_STARTUP_ID": "tok-1"}, None])
+
+    def test_the_executor_hands_it_to_the_program(self):
+        from ai_linux.safety.executor import Executor
+        from ai_linux.safety.gate import ActionGate
+        ex = Executor(ActionGate(armed=True, confirm_globs=[]))
+        with unittest.mock.patch.object(Executor, "_spawn", return_value={"returncode": 0}) as spawn:
+            ex.run_argv(["setsid", "-f", "xdg-open", "https://example.com"], tool_name="desktop.open_app_or_link",
+                        resource_caps=False, env={"XDG_ACTIVATION_TOKEN": "tok"})
+        self.assertEqual(spawn.call_args.kwargs.get("env"), {"XDG_ACTIVATION_TOKEN": "tok"})
+        out = Executor._spawn(["printenv", "XDG_ACTIVATION_TOKEN"], 5, shell=False, env={"XDG_ACTIVATION_TOKEN": "t2"})
+        self.assertEqual(out["stdout"], "t2\n")

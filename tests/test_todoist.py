@@ -122,6 +122,54 @@ class ParseTests(unittest.TestCase):
                      "Yeah, I am feeling better, you can create a new task."):
             self.assertEqual(self.p(text), {"action": "add", "text": ""}, text)  # never "me" or the chat before it
 
+    def test_the_request_words_are_never_the_task(self):  # review 2026-11-03: the request itself became the task
+        for text, want in (("Create a new task in Todoist to buy milk tomorrow", "buy milk tomorrow"),
+                           ("Add a task to Todoist to call mom", "call mom"),
+                           ("Add a task to my Todoist: buy eggs", "buy eggs"),
+                           ("Add to my Todoist buy milk", "buy milk"),
+                           ("In Todoist, create a task to call mom", "call mom"),
+                           ("Create a new task called groceries in Todoist", "groceries"),
+                           ("Create a task to buy milk in my Todoist", "buy milk"),
+                           ("Could you please add a new task in Todoist to renew my passport next Monday?",
+                            "renew my passport next Monday"),
+                           ("Add renew passport next Monday to my Todoist.", "renew passport next Monday"),
+                           ("Can you create a new task for me to call mom?", "call mom"),
+                           ("Create a task that I need to call mom", "call mom"),
+                           ("Hey, what's up? Create a task to call mom", "call mom"),
+                           ("Make sure you add a task to call mom", "call mom")):
+            self.assertEqual(self.p(text), {"action": "add", "text": want}, text)
+
+    def test_only_the_list_name_or_politeness_means_no_words_yet(self):
+        for text in ("Create a new task in Todoist.", "Can you create a new task in tourists?",
+                     "Create a task in to do list.", "Create a task on my to do list.", "Add a task to my Todoist.",
+                     "Can you create a task for me, please?", "Please create a task for me now",
+                     "Create a task for us please", "Add a new task right now", "Add it to my Todoist",
+                     "Add that to Todoist"):
+            self.assertEqual(self.p(text), {"action": "add", "text": ""}, text)
+
+    def test_saying_not_to_or_asking_how_adds_nothing(self):
+        for text in ("Don't create a task.", "I don't want to create a task", "So how do I create a task?",
+                     "Can you tell me how to create a task?", "Please do not add a task to Todoist",
+                     "Can I create a task from here?"):
+            self.assertIsNone(self.p(text), text)
+
+    def test_polite_ways_of_asking_still_add(self):
+        for text in ("Why don't you add a task to call mom", "Why not add a task to call mom",
+                     "I was wondering whether you could add a task to call mom", "Could you add a task to call mom"):
+            self.assertEqual(self.p(text), {"action": "add", "text": "call mom"}, text)
+
+    def test_a_misheard_list_name_at_the_end_is_cut_only_when_it_is_the_list(self):
+        self.assertEqual(self.p("Add buy milk to tourists"), {"action": "add", "text": "buy milk"})
+        self.assertEqual(self.p("Add a task to give a talk to tourists"),
+                         {"action": "add", "text": "give a talk to tourists"})
+        self.assertEqual(self.p("Create a task to call mom in tourists."), {"action": "add", "text": "call mom"})
+
+    def test_fillers_go_but_words_that_look_like_them_stay(self):
+        self.assertEqual(self.p("Create a task, um, to email UM admissions"),
+                         {"action": "add", "text": "email UM admissions"})
+        self.assertEqual(self.p("Create a task um uh-huh call mom"), {"action": "add", "text": "call mom"})
+        self.assertEqual(self.p("Um, create a task to call mom"), {"action": "add", "text": "call mom"})
+
     def test_how_many_tasks(self):
         self.assertEqual(self.p("how many tasks are there in my to do list?"), {"action": "list", "when": "today"})
         self.assertEqual(self.p("How many tasks can to do is right now?"), {"action": "list", "when": "today"})
@@ -169,9 +217,30 @@ class ToolTests(unittest.TestCase):
         self.assertTrue(r.ok)
         self.assertEqual(r.say, "What should the task say?")
         self.assertEqual(r.followup("call my friend tomorrow"), {"action": "add", "text": "call my friend tomorrow"})
-        for other in ("never mind", "No.", "cancel", "what's the weather like?", ""):
-            self.assertIsNone(r.followup(other), other)  # a change of mind or a new question is not the task
+        for other in ("what's the weather like?", ""):
+            self.assertIsNone(r.followup(other), other)  # a new question is not the task
         self.assertFalse(any(c[1].endswith("/quick") for c in self.fake.calls))
+
+    def test_no_to_the_question_closes_it(self):  # review 2026-11-03: "Nah" and "Not now" became tasks
+        r = T.run_todoist({"action": "add", "text": ""}, self.env)
+        for no in ("never mind", "No.", "cancel", "Nah", "Not now", "Don't bother", "No thanks", "Nope, forget it",
+                   "nah, leave it", "Nothing."):
+            self.assertEqual(r.followup(no), "Okay, no task.", no)
+
+    def test_a_yes_or_thanks_is_not_the_task(self):
+        r = T.run_todoist({"action": "add", "text": ""}, self.env)
+        for other in ("Yes", "Okay.", "Sure", "Thanks", "Thank you!", "Yeah, okay", "it", "Hmm",
+                      "Yes please", "Okay go ahead", "Sure, do it", "Of course", "please", "Hmm, let me think",
+                      "Let me see", "One second"):
+            self.assertIsNone(r.followup(other), other)
+        self.assertEqual(r.followup("Yes, call mom"), {"action": "add", "text": "call mom"})
+
+    def test_a_task_that_starts_like_a_no_is_still_the_task(self):
+        r = T.run_todoist({"action": "add", "text": ""}, self.env)
+        for task in ("Cancel my Netflix subscription", "Stop by the pharmacy", "Nothing but net practice"):
+            self.assertEqual(r.followup(task), {"action": "add", "text": task}, task)
+        self.assertEqual(r.followup("No, call mom instead"), {"action": "add", "text": "call mom instead"})
+        self.assertEqual(r.followup("Okay, um, buy milk."), {"action": "add", "text": "buy milk"})
 
     def test_list_reads_a_short_list(self):
         r = T.run_todoist({"action": "list", "when": "today"}, self.env)

@@ -403,12 +403,14 @@ class Hotkey(GObject.Object):
     def _on_activated(self, _c, _sender, _path, _iface, _member, params) -> None:
         if not self._ours(params):
             return
+        options = params.get_child_value(3).unpack() if params.n_children() > 3 else {}
+        token = str(options.get("activation_token") or "") or None  # lets the window it opens come forward
         try:
             if self.ctx.settings.get("hold_to_talk"):
                 self._pressed = True
-                self.ctx.controller.push_to_talk(True)
+                self.ctx.controller.push_to_talk(True, token=token)
             else:
-                self.ctx.controller.toggle_listening()
+                self.ctx.controller.toggle_listening(token=token)
         except Exception:
             log.exception("hotkey: activation failed")
 

@@ -462,6 +462,53 @@ class BrainTests(unittest.TestCase):
             b.handle("tell me something else", "text", threading.Event())
         self.assertIn("add and read their Todoist tasks", seen[-1])  # it once said it can't create tasks
 
+    def test_chat_gets_the_clock_only_for_time_questions(self):  # "is it past 9 yet?" reached chat
+        b = self._knows_dee()
+        seen = []
+
+        def chat(base, model, msgs, **kw):
+            seen.append(msgs)
+            return iter([("text", "Not yet."), ("done", {})])
+        with mock.patch.object(brain_mod.llm, "chat", side_effect=chat):
+            b.handle("is it past 9 yet", "text", threading.Event())
+            b.handle("how long until midnight", "text", threading.Event())
+            b.handle("tell me a joke", "text", threading.Event())
+        for msgs in seen[:2]:
+            self.assertRegex(msgs[0]["content"], r"Today is .*, \d{1,2}:\d\d [AP]M\.$")
+        joke = seen[2]
+        self.assertNotRegex(joke[0]["content"], r"\d:\d\d")  # the rest of the day the prompt stays cached
+        self.assertNotRegex(joke[-1]["content"], r"\d:\d\d")  # Qwen copied a time in the message into replies
+        self.assertEqual(joke[-1]["content"], "tell me a joke")
+        self.assertEqual(b.history[0], {"role": "user", "content": "is it past 9 yet"})
+
+    def test_chat_says_what_it_cannot_do(self):  # "say it again" for an email it can't send made them repeat forever
+        b = self._knows_dee()
+        seen = []
+
+        def chat(base, model, msgs, **kw):
+            seen.append(msgs[0]["content"])
+            return iter([("text", "Hi."), ("done", {})])
+        with mock.patch.object(brain_mod.llm, "chat", side_effect=chat):
+            b.handle("send an email to John", "text", threading.Event())
+        self.assertIn("isn't something you can do", seen[0])
+        self.assertNotIn(" yet", seen[0])  # Qwen turned "can't do that yet" into "I can't tell a story yet"
+        self.assertIn("Stories, questions", seen[0])
+
+    def test_chat_runs_only_the_tools_it_offered(self):
+        b, said, cues = self.make({}, small_model="none")
+        b.env.knowledge = mock.Mock(add=mock.Mock(return_value=(mock.Mock(kept=False), "")),
+                                    prompt=mock.Mock(return_value=""))
+        replies = iter([iter([("tools", [{"name": "run_command", "arguments": {"command": "rm -r ~/notes"}},
+                                         {"name": "open_app", "arguments": {"app": "firefox"}}]), ("done", {})]),
+                        iter([("text", "Okay."), ("done", {})])])
+        with mock.patch.object(brain_mod.llm, "letters", return_value={"none": 0.9}), \
+                mock.patch.object(brain_mod.llm, "loaded", return_value=True), \
+                mock.patch.object(brain_mod.llm, "chat", side_effect=lambda *a, **k: next(replies)), \
+                mock.patch.object(b, "_run_tools", wraps=b._run_tools) as ran:
+            turn = b.handle("my notes folder is a mess", "text", threading.Event())
+        ran.assert_not_called()
+        self.assertEqual(turn["tools"], [])
+
     def test_screen_questions_get_no_personal_facts(self):
         b = self._knows_dee()
         seen = []
@@ -886,6 +933,51 @@ class AskBackTests(unittest.TestCase):
         self.assertEqual((turn["route"], turn.get("asks")), ("rule", None))
         self.assertEqual(said[-1], "Okay, I'll remind you to stretch in 10 minutes.")
 
+    def test_no_to_how_long_closes_it(self):
+        b, said, added = self.brain()
+        b.handle("set a timer", "voice", threading.Event())
+        b.handle("nah, forget it", "voice", threading.Event())
+        self.assertEqual((said[-1], added), ("Okay, no timer.", []))
+
+    def task_brain(self):
+        b, said, cues = BrainTests.make(self, {"todoist": 0.97, "none": 0.03})
+        b.env.secret = {"todoist": "token"}.get
+        added = []
+        patcher = mock.patch.object(T.todoist, "quick_add", side_effect=lambda token, text: (
+            added.append(text), {"content": text})[1])
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        b.handle("create a task for me", "voice", threading.Event())
+        self.assertEqual(said, ["What should the task say?"])
+        return b, said, added
+
+    def test_no_to_a_tools_question_closes_it_quietly(self):
+        b, said, added = self.task_brain()
+        with mock.patch.object(b, "route", side_effect=AssertionError("routed")):
+            turn = b.handle("Nah", "voice", threading.Event())
+        self.assertEqual((said[-1], added, turn["route"]), ("Okay, no task.", [], "rule"))
+        self.assertIsNone(b.waiting)
+
+    def test_quick_replies_come_before_a_tools_question(self):  # "go to sleep" is not a task
+        b, said, added = self.task_brain()
+        b.handle("go to sleep", "voice", threading.Event())
+        self.assertEqual(added, [])
+        self.assertIsNone(b.waiting)
+
+    def test_a_late_reply_is_a_new_request(self):  # the follow-up window has long closed: it needed the name again
+        b, said, added = self.task_brain()
+        later = time.monotonic() + 30
+        with mock.patch.object(brain_mod.time, "monotonic", return_value=later), \
+                mock.patch.object(b, "route", return_value=("none", 0.9, "jiwo", {"none": 0.9})), \
+                mock.patch.object(b, "_converse"):
+            b.handle("open Firefox", "voice", threading.Event())
+        self.assertEqual(added, [])
+
+    def test_the_answer_is_added(self):
+        b, said, added = self.task_brain()
+        b.handle("call mom tomorrow", "voice", threading.Event())
+        self.assertEqual(added, ["call mom tomorrow"])
+
     def test_anything_else_drops_the_question(self):
         b, said, added = self.brain()
         b.handle("set a timer", "voice", threading.Event())
@@ -915,6 +1007,12 @@ class AskBackTests(unittest.TestCase):
         e.followup_until = 0.0
         e._check_followup()  # nothing said: the mic closes as after any reply in hotkey mode
         self.assertEqual((e.capturing, e.state), (False, "idle"))
+
+    def test_an_activation_token_is_used_once(self):
+        from ai_linux.engine.service import Engine
+        e = Engine(lambda ev: None, {"listen_mode": "hotkey", "wake_word": "phoenix"})
+        e.set_activation("tok")
+        self.assertEqual((e.take_activation(), e.take_activation()), ("tok", None))
 
     def test_a_typed_question_keeps_the_mic_closed_in_hotkey_mode(self):
         from ai_linux.engine.service import Engine
