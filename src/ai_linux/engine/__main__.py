@@ -4,7 +4,7 @@ app -> engine: {"cmd": "settings", "values": {...}} (first line, then on every c
   {"cmd": "ptt", "pressed": bool} · "cancel" · {"cmd": "text", "text": str} ·
   {"cmd": "confirm_reply", "id": str, "allowed": bool} · {"cmd": "secrets", "values": {name: token}} ·
   {"cmd": "cancel_timer", "id": str} · {"cmd": "activation", "token": str} · "quit"
-engine -> app: hello · state · level · turn · notice · confirm · followup · power · model · voice
+engine -> app: hello · state · level · turn · notice · confirm · followup · power · model · voice · user_name
 """
 
 from __future__ import annotations

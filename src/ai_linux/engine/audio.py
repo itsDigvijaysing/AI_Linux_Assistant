@@ -20,7 +20,12 @@ import numpy as np
 from numpy.typing import NDArray
 
 from ai_linux.engine import echo
-from ai_linux.engine.vad import VAD
+from ai_linux.engine.vad import VAD, Louder
+
+# Silero keeps a memory, and minutes of room noise dull it: the user's "Phoenix" after a 2.5 min gap scored 3 frames
+# live and 20 replayed into a fresh detector (2026-11-13). After this many quiet frames (~2 s) it starts fresh.
+QUIET_RESET = 62
+QUIET_VAD = 0.15
 
 
 class PipeWireAudioIO:
@@ -31,7 +36,9 @@ class PipeWireAudioIO:
     VAD_THRESHOLD: float = 0.8  # balance: catch the user's barge-in vs. ignore AEC residual (GLADOS_VAD_THRESHOLD tunes it)
 
     def __init__(self, vad_threshold: float | None = None) -> None:
-        self._vad_model = VAD()
+        self._vad_model = VAD()  # for listening: hears the louder copy, starts fresh after quiet
+        self._vad_plain = VAD()  # for while we make a sound: the plain signal, never reset
+        self._louder = Louder()
         env_vad = os.environ.get("GLADOS_VAD_THRESHOLD", "").strip()
         if env_vad:
             try:
@@ -128,6 +135,7 @@ class PipeWireAudioIO:
         nbytes = frame * 2  # s16 = 2 bytes/sample
         buf = b""
         bad = 0  # consecutive frame failures: isolated glitches drop the frame, persistent failure stops
+        quiet = 0  # frames in a row with no voice
         stream = self._rec_proc.stdout if self._rec_proc else None
         if stream is None:
             return
@@ -145,7 +153,17 @@ class PipeWireAudioIO:
                     data = (np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0)
                     if self._echo is not None:
                         data = self._echo.clean(data)
-                    vad = self._vad_model(np.expand_dims(data, 0))
+                    # Both detectors hear every frame, so neither has a gap in its memory (0.08 ms each).
+                    vad = self._vad_model(np.expand_dims(self._louder(data), 0))
+                    plain = self._vad_plain(np.expand_dims(data, 0))
+                    quiet = quiet + 1 if float(vad) < QUIET_VAD else 0
+                    if quiet >= QUIET_RESET:
+                        self._vad_model.reset_states()
+                        quiet = 0
+                    if self._echo is not None and not self._echo.idle():
+                        # While we make a sound, the detector as it was when barge-in was measured: a fresh,
+                        # louder one took our own voice for the user's in 5 of 14 replies (2026-11-13).
+                        vad = plain
                     self._sample_queue.put((data.copy(), float(vad)))  # the engine picks the threshold
                     bad = 0
                 except Exception as exc:  # noqa: BLE001 - a bad frame must not silently kill capture

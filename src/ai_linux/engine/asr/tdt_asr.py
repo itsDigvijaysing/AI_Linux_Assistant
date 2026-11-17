@@ -279,6 +279,20 @@ class _OnnxTDTModel:
         del self.joiner
 
 
+def english_only(labels: list[str]) -> NDArray[np.float32]:
+    """Added to the token scores: minus infinity for every token with a letter outside plain English.
+
+    Parakeet v3 writes 25 languages, and 1,161 of its 8,192 tokens are Cyrillic: about half the user's "Phoenix"
+    calls came out as "Феникс" (2026-11-08), which no check of a-z words can see. The sounds were heard right,
+    only the alphabet was wrong, so the best English token is taken instead. No retraining, no other model.
+    """
+    ban = np.zeros(len(labels) + 1, dtype=np.float32)  # the blank token comes last and stays
+    for i, token in enumerate(labels):
+        if any(ord(ch) > 127 and ch != "\u2581" for ch in str(token)):  # U+2581: SentencePiece's word start
+            ban[i] = -np.inf
+    return ban
+
+
 class AudioTranscriber:
     """
     Transcribes audio using a TDT (Token and Duration Transducer) ASR model
@@ -295,6 +309,7 @@ class AudioTranscriber:
         self,
         config_path: Path = DEFAULT_CONFIG_PATH,
         device: str = "cpu",
+        language: str = "en",
     ) -> None:
         """
         Initializes the AudioTranscriber with models and configurations.
@@ -357,6 +372,9 @@ class AudioTranscriber:
         logger.info(f"Blank token ID: {self.blank_id} ('{self.idx2token[self.blank_id]}')")
         logger.info(f"Vocabulary size (incl. blank): {len(self.idx2token)}")
         logger.info(f"Vocabulary: {self.idx2token}")
+
+        # "en": only English letters can be written; "any": all 25 languages, as the model ships
+        self.token_ban = english_only(list(self.config["labels"])) if language == "en" else None
 
         self.tdt_durations = self.config["model_defaults"]["tdt_durations"]
         if not self.tdt_durations:
@@ -439,6 +457,8 @@ class AudioTranscriber:
 
             # Split logits into token and duration parts
             token_logits = joiner_logits[: self.blank_id + 1]
+            if getattr(self, "token_ban", None) is not None:
+                token_logits = token_logits + self.token_ban
             duration_logits = joiner_logits[self.blank_id + 1 :]
 
             # Argmax for token prediction

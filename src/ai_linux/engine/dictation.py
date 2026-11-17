@@ -26,7 +26,8 @@ _START_ALONE = re.compile(rf"(?i)^(?:{_ASK})?(?:(?:start|begin|turn\s+on|switch\
                           r"(?:\s+(?:right\s+)?now)?(?:\s+please)?[.!?]*$")
 # about dictation, not "done" or "that's all": those can be part of the text
 _STOP = re.compile(r"(?i)\b(?:please\s+)?(?:(?:i'?m\s+|i\s+am\s+)?done\s+(?:with\s+)?(?:the\s+)?|"
-                   r"(?:stop|end|finish)\s+(?:the\s+)?)(?:dictating|dictation|dictated|dictate)\b")
+                   r"(?:stop|end|finish)\s+(?:the\s+)?)(?:dictating|dictation|dictated|dictate)\b|"
+                   r"\b(?:dictating|dictation|dictate)\s+(?:is\s+)?(?:complete|completed|finished|done|over)\b")
 # about dictation itself; "remind me to dictate the letter" is a request like any other
 _ABOUT = re.compile(rf"(?i)^(?:{_ASK}dictate\b|(?:how|why)\b.*\bdictat|(?:is|does)\s+dictation\b|"
                     r"are\s+you\s+dictating\b|"

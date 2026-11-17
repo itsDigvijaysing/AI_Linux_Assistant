@@ -263,6 +263,8 @@ class EngineClient:
             GLib.idle_add(lambda: self._confirm(e) and False)
         elif ev == "voice":
             GLib.idle_add(lambda: self.settings.set("voice", e["voice"]) and False)
+        elif ev == "user_name":
+            GLib.idle_add(lambda: self.settings.set("user_name", str(e.get("name") or "")) and False)
         elif ev == "heard":
             cb = getattr(self, "on_heard", None)
             if cb is not None:

@@ -53,7 +53,7 @@ class PhraseTests(unittest.TestCase):
         for text in ("Stop dictated.", "Stop the dictation", "End dictation.", "finish dictating", "Done dictating.",
                      "I'm done dictating.", "I am done with the dictation"):
             self.assertEqual(D.split_stop(text), ("", True), text)
-        for text in ("Stop dictation.", "stop dictating", "Please stop dictating!"):
+        for text in ("Stop dictation.", "stop dictating", "Please stop dictating!", "Dictate complete."):
             self.assertEqual(D.split_stop(text), ("", True), text)
         for text in ("stop", "Done.", "that's all", "stop the music when it ends", "I'm done with the report", "hi"):
             self.assertFalse(D.split_stop(text)[1], text)  # "done" or "that's all" can be part of the text

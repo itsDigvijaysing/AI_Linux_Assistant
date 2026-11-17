@@ -131,7 +131,7 @@ class Page(Adw.NavigationPage):
         view.set_content(self._toasts)
         self.set_child(view)
 
-        for key in ("actions_armed", "confirm_shell", "log_heard"):
+        for key in ("actions_armed", "confirm_shell", "log_heard", "keep_recordings"):
             self._handlers.append((self.settings, self.settings.connect(f"changed::{key}", self._on_setting)))
         if self.history is not None and hasattr(self.history, "add_listener"):
             self.history.add_listener(self._on_history)
@@ -184,6 +184,7 @@ class Page(Adw.NavigationPage):
         self._armed_row.set_active(armed)
         self._confirm_row.set_active(confirm)
         self._log_row.set_active(bool(self.settings.get("log_heard")))
+        self._rec_row.set_active(bool(self.settings.get("keep_recordings")))
         self._syncing = False
         self._confirm_row.set_sensitive(armed)
         if armed:
@@ -246,6 +247,14 @@ class Page(Adw.NavigationPage):
         self._log_row.add_prefix(_icon_tile("document-edit-symbolic"))
         self._log_row.connect("notify::active", self._on_switch, "log_heard")
         group.add(self._log_row)
+        self._rec_row = Adw.SwitchRow(
+            title="Keep recordings of what I say",
+            subtitle="Saves each thing you say as a sound file on this computer (the newest 300), so a mishearing "
+                     "can be replayed and fixed. They never leave this computer.",
+        )
+        self._rec_row.add_prefix(_icon_tile("audio-input-microphone-symbolic"))
+        self._rec_row.connect("notify::active", self._on_switch, "keep_recordings")
+        group.add(self._rec_row)
         return group
 
     # Test a command

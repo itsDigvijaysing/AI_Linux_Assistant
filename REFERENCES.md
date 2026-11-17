@@ -96,3 +96,14 @@ silent, and comparing transcripts on every path. Measurements in `bench/README.m
 - **Pill caption:** Blur my Shell (GPL-3.0) was read for its look only, nothing copied or linked. An app window gets
   no pixels from behind it on GNOME, so real blur works only inside the compositor; ours is frosted glass (tinted
   fill, sheen, hairline edge, soft shadow) drawn with GTK.
+
+## Adopted 2026-11-13 (uncommitted, lab-tested only: the user's own run is the proof)
+
+- **Action claims** from OpenWhispr (`src/components/chat/actionClaims.ts`, MIT, `LICENSES/OpenWhispr.txt`; clone at
+  `0a56291`, 2026-11-10), adapted as `engine/claims.py`: the idea and the shape of the patterns (narrow, first
+  person, silent when unsure, English only), not their verb lists or tool table. Theirs flags a finished answer
+  against the tool calls made; ours checks the first two sentences of a chat reply, which has no action tools, and
+  says `claims.SORRY` instead of the claim (`Brain`, `engine/brain.py`). Credited under OpenWhispr in `credits.py`.
+- **Rules before the model** (`engine/intents.py`): fixed command sentences are matched by rules first and the
+  model keeps the rest, the order Home Assistant and OpenWhispr use. Idea only, no code copied; Home Assistant is
+  not in `refs/` or `credits.py`.

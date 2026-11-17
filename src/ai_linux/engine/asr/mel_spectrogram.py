@@ -45,6 +45,7 @@ Internal Functions:
     _slaney_mel_to_hz: Converts Mel to Hz using Slaney's formula.
 """
 
+import functools
 from pathlib import Path
 from typing import Any, Literal
 
@@ -52,10 +53,16 @@ from numba import jit  # type: ignore
 import numpy as np
 from numpy.typing import NDArray
 from pydantic import BaseModel, Field
-from threadpoolctl import threadpool_limits
+from threadpoolctl import ThreadpoolController
 import yaml  # PyYAML for YAML loading
 
 NEMO_CONSTANT = 1e-5  # Used as dither and guard, aligned with some NeMo practices
+
+
+@functools.cache
+def _pools() -> ThreadpoolController:
+    """Found once at load: a scan per decode deadlocked with OpenVINO loading jiwo on another thread."""
+    return ThreadpoolController()
 
 
 @jit(nopython=True)  # type: ignore
@@ -323,6 +330,8 @@ class MelSpectrogramCalculator:
         if max_threads is not None and max_threads < 1:
             raise ValueError("max_threads must be >= 1 when set.")
         self.max_threads = max_threads
+        if max_threads is not None:
+            _pools()  # the one scan, here on the loading thread, before any decode or model load runs beside it
 
         self.exact_pad = exact_pad
         if self.exact_pad:
@@ -663,5 +672,5 @@ class MelSpectrogramCalculator:
         if self.max_threads is None:
             return _compute_impl(audio)
 
-        with threadpool_limits(limits=self.max_threads):
+        with _pools().limit(limits=self.max_threads):
             return _compute_impl(audio)

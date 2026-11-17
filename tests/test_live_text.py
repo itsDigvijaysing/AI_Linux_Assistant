@@ -129,6 +129,45 @@ class BucketEncoderTests(unittest.TestCase):
         self.assertEqual(out.shape, (1, 1024, 31))
 
 
+@unittest.skipUnless(importlib.util.find_spec("threadpoolctl") and importlib.util.find_spec("numba"),
+                     "engine venv only")
+class MelThreadTests(unittest.TestCase):
+    """Start-up hung when a decode scanned the loaded libraries while jiwo loaded OpenVINO's (2026-11-07)."""
+
+    def make(self):
+        from ai_linux.engine.asr.mel_spectrogram import MelSpectrogramCalculator
+        return MelSpectrogramCalculator(features=128, max_threads=1)
+
+    def test_a_decode_never_scans_the_loaded_libraries(self):
+        import threadpoolctl
+        from ai_linux.engine.asr import mel_spectrogram
+        audio = np.zeros(16000, np.float32)
+        mel_spectrogram._pools.cache_clear()  # as in a fresh engine
+        with mock.patch.object(threadpoolctl.ThreadpoolController, "_load_libraries", autospec=True,
+                               side_effect=threadpoolctl.ThreadpoolController._load_libraries) as scan:
+            calc = self.make()
+            self.assertEqual(scan.call_count, 1)  # once, when the model is loaded
+            for _ in range(3):
+                calc.compute(audio)
+        self.assertEqual(scan.call_count, 1)  # and never in a decode
+
+    def test_a_decode_still_runs_on_one_thread(self):
+        import threadpoolctl
+
+        def blas():
+            return [i["num_threads"] for i in threadpoolctl.threadpool_info() if i["user_api"] == "blas"]
+
+        if not blas() or max(blas()) <= 1:
+            self.skipTest("numpy's maths library already runs on one thread")
+        calc, seen = self.make(), []
+        norm = calc._normalize_spectrogram
+        calc._normalize_spectrogram = lambda spec: (seen.extend(blas()), norm(spec))[1]
+        calc.compute(np.zeros(16000, np.float32))
+        self.assertTrue(seen)
+        self.assertEqual(max(seen), 1)
+        self.assertGreater(max(blas()), 1)  # the limit ends with the decode
+
+
 class EngineLiveTests(unittest.TestCase):
     def make(self, settings=None):
         from ai_linux.engine.service import Engine

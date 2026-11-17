@@ -32,6 +32,15 @@ class Store(unittest.TestCase):
         self.assertEqual(self.k.learned(), [])
         self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
 
+    def test_either_spelling_is_the_same_fact(self):  # 2026-11-08: forgotten by voice, still in Knowledge
+        self.k.add("Their favorite colour is blue")
+        self.k.add("Their favourite color is blue")
+        self.assertEqual(len(self.k.facts()), 1)
+        self.assertEqual(self.k.forget("Their favourite colour"), ["Their favorite colour is blue"])
+        self.assertEqual(self.k.facts(), [])
+        self.assertTrue(kn.grounded("They organise the theatre programme", "I organize the theater program"))
+        self.assertNotEqual(kn._key("our hour of flour"), kn._key("or hor of flor"))  # only real word pairs
+
     def test_too_short_is_refused(self):
         fact, why = self.k.add("hi")
         self.assertIsNone(fact)

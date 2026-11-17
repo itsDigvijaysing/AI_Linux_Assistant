@@ -40,7 +40,7 @@ CREDITS: tuple[Credit, ...] = (
            "https://github.com/dnhkng/GLaDOS.git", featured=True),
     Credit("OpenWhispr", "Pasting at the cursor through the desktop portal; reopening a silent microphone; "
            "pacing of the words shown while you speak; "
-           "the dictation clean-up prompt", "MIT",
+           "the dictation clean-up prompt; the check for replies that claim an action", "MIT",
            "https://github.com/OpenWhispr/openwhispr", "code", "OpenWhispr Team", "LICENSES/OpenWhispr.txt",
            "https://github.com/OpenWhispr/openwhispr.git"),
     Credit("whisper-flow", "Which words shown while you speak have settled", "MIT",

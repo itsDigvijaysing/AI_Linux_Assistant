@@ -131,8 +131,11 @@ class Executor:
         confirm: SyncConfirm | None = None,
         resource_caps: bool = True,
         env: dict[str, str] | None = None,
+        capture: bool = True,
     ) -> dict:
         """Run a fixed argv list (shell=False) for a typed tool, through the same guards. ``env`` adds variables.
+        ``capture`` off is for programs that leave a child behind (wl-copy serves the clipboard): the child keeps
+        the output pipes open, so waiting for the output waited out the whole timeout.
 
         The denylist still runs against the joined form, so even a typed tool cannot assemble a
         catastrophic command.
@@ -150,8 +153,8 @@ class Executor:
         if resource_caps and _systemd_run_available():
             wrapped = ["systemd-run", "--user", "--scope", "-q", "--collect",
                        *_SCOPE_CAP_PROPS, "-p", f"RuntimeMaxSec={int(timeout) + 2}", *argv]
-            return self._spawn(wrapped, timeout, shell=False, env=env)
-        return self._spawn(argv, timeout, shell=False, env=env)
+            return self._spawn(wrapped, timeout, shell=False, env=env, capture=capture)
+        return self._spawn(argv, timeout, shell=False, env=env, capture=capture)
 
     def launch_app(
         self,
@@ -184,14 +187,16 @@ class Executor:
         return {"returncode": 0, "stdout": f"launched {app_id}", "stderr": ""}
 
     @staticmethod
-    def _spawn(cmd, timeout: float, *, shell: bool, env: dict[str, str] | None = None) -> dict:
+    def _spawn(cmd, timeout: float, *, shell: bool, env: dict[str, str] | None = None, capture: bool = True) -> dict:
+        out = {"capture_output": True} if capture else {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
         try:
             proc = subprocess.run(
-                cmd, shell=shell, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
-                timeout=timeout, cwd=_HOME, env={**os.environ, **env} if env else None,
+                cmd, shell=shell, stdin=subprocess.DEVNULL, text=True, errors="replace",
+                timeout=timeout, cwd=_HOME, env={**os.environ, **env} if env else None, **out,
             )
         except subprocess.TimeoutExpired:
             return {"error": f"command timed out after {timeout}s"}
         except Exception as exc:
             return {"error": f"failed to run command: {exc}"}
-        return {"returncode": proc.returncode, "stdout": _truncate(proc.stdout), "stderr": _truncate(proc.stderr)}
+        return {"returncode": proc.returncode, "stdout": _truncate(proc.stdout or ""),
+                "stderr": _truncate(proc.stderr or "")}

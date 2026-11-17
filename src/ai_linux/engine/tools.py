@@ -9,10 +9,10 @@ Everything that acts goes through the gated executor (denylist + arm gate + conf
 from __future__ import annotations
 
 import datetime
+import logging
 import os
 import re
 import shutil
-import threading
 import time
 import urllib.parse
 from collections.abc import Callable
@@ -26,6 +26,7 @@ from ai_linux.engine.timers import spoken_span
 from ai_linux.paths import REPO_ROOT, STATE_DIR
 from ai_linux.safety.gate import ConfirmRequest
 
+log = logging.getLogger(__name__)
 SINK = "@DEFAULT_AUDIO_SINK@"
 NONE = "none"
 NONE_DESC = "Not a desktop command: chat, a general question, or a request none of these tools can do."
@@ -58,9 +59,11 @@ class Env:
     setting: Callable[[str], Any] = lambda key: None
     timers: Any = None  # ai_linux.engine.timers.Timers
     running: Callable[[str], bool] = appdb.running  # is a program with this file name running
+    pids: Callable[[appdb.App], list[int]] = appdb.pids  # the app's processes to ask to quit
     on_bus: Callable[[str], bool] = appdb.on_bus  # does a running app own this D-Bus name
     secret: Callable[[str], str | None] = lambda name: None  # tokens the app read from the user's keyring
     activation: Callable[[], str | None] | None = None  # activation token, usable once
+    set_name: Callable[[str], bool] | None = None  # "call me Dee": saves the user's name
 
 
 @dataclass(frozen=True)
@@ -302,9 +305,12 @@ def run_settings(a: dict, env: Env) -> Result:
 
 
 def run_terminal(a: dict, env: Env) -> Result:
+    # Launching a terminal that is already running only activates it: "Opening a terminal", and no window (2026-11-13)
+    new = {"org.gnome.Ptyxis": ["ptyxis", "--new-window"], "org.gnome.Terminal": ["gnome-terminal", "--window"]}
     for app_id in ("org.gnome.Ptyxis", "org.gnome.Terminal", "org.gnome.Console"):
         if any(x.id == app_id for x in env.apps()):
-            return _argv(env, "open_terminal", ["gtk-launch", app_id], "Opening a terminal.",
+            argv = new[app_id] if app_id in new and shutil.which(new[app_id][0]) else ["gtk-launch", app_id]
+            return _argv(env, "open_terminal", argv, "Opening a terminal.",
                          "I couldn't open a terminal.", detach=True)
     return Result(False, "I couldn't find a terminal app.")
 
@@ -406,6 +412,14 @@ def run_dnd(a: dict, env: Env) -> Result:
                "false" if on else "true", f"Do Not Disturb {'on' if on else 'off'}.", a)
 
 
+def _copy(env: Env, tool_name: str, text: str, args: dict) -> dict:
+    """wl-copy leaves a child serving the clipboard. Its output is not read (the child holds the pipe: every copy
+    waited out the 20 s timeout and counted as failed, 2026-11-08) and it gets no time-limited scope (the limit
+    would kill the child, and the clipboard with it)."""
+    return env.executor.run_argv(["wl-copy", "--", text], tool_name=tool_name, args=args, confirm=env.confirm,
+                                 resource_caps=False, capture=False, timeout=5)
+
+
 def _p_clipboard(text: str, env: Env) -> dict | None:
     t = text.strip()
     m = re.match(r"(?i)^(?:please\s+)?copy\s+(.+?)(?:\s+to\s+(?:the\s+|my\s+)?clipboard)?[.!]?$", t)
@@ -422,7 +436,7 @@ def run_clipboard(a: dict, env: Env) -> Result:
         text = str(a.get("text") or "")
         if not text:
             return Result(False, "What should I copy?")
-        return _argv(env, "clipboard", ["wl-copy", "--", text], "Copied.", "I couldn't copy that.", a)
+        return _result(_copy(env, "desktop.clipboard", text, a), "Copied.", "I couldn't copy that.")
     if act in ("read", "paste", "get"):
         r = env.executor.run_argv(["wl-paste", "--no-newline"], tool_name="desktop.clipboard", args=a,
                                   confirm=env.confirm)
@@ -541,12 +555,21 @@ def run_search(a: dict, env: Env) -> Result:
             return _argv(env, "search_web", ["xdg-open", "https://www.youtube.com/watch?v=" + video],
                          f"Playing {q} on YouTube.", "I couldn't open the browser.", a, detach=True)
     base = SITES.get(site, SITES["web"])
-    where = "" if site in ("web", "google") else f" on {site.capitalize()}"
-    return _argv(env, "search_web", ["xdg-open", base + urllib.parse.quote(q)], f"Searching{where} for {q}.",
-                 "I couldn't open the browser.", a, detach=True)
+    where = "" if site in ("web", "google") else f" on {'YouTube' if site == 'youtube' else site.capitalize()}"
+    res = _argv(env, "search_web", ["xdg-open", base + urllib.parse.quote(q)], f"Searching{where} for {q}.",
+                "I couldn't open the browser.", a, detach=True)
+    if res.ok and site == "youtube" and a.get("play") and not env.setting("web_access"):
+        # "play" opened only the results, and "play" said again resumed an old video (2026-11-08): say why
+        res.say = (f"I opened the YouTube results for {q}. To start the first video myself, I need Web Access: "
+                   "it's in Tools.")
+        res.speak = True
+    return res
 
 
 # shell, voice, assistant, info
+
+
+SHORT_OUTPUT = 160  # characters of command output that are simply read out
 
 
 def run_command(a: dict, env: Env) -> Result:
@@ -556,7 +579,15 @@ def run_command(a: dict, env: Env) -> Result:
     if not (r.get("refused") or r.get("denied")):
         out = (r.get("stdout") or "") + (("\n" + r["stderr"]) if r.get("stderr") else "")
         res.output = f"exit code {r.get('returncode', '?')}\n{out.strip()}" if "error" not in r else r["error"]
-        res.summarise = True
+        short = out.strip()
+        if "error" not in r and len(short) <= SHORT_OUTPUT and short.count("\n") < 3:
+            # a line or two is read out as it is: the big model isn't woken to summarise "ls" in an empty folder
+            words = " ".join(short.split())
+            res.say = (f"It says: {words}" if words else "Done, it printed nothing.") if res.ok else \
+                (f"That failed: {words}" if words else res.say)
+            res.speak = True
+        else:
+            res.summarise = True
     return res
 
 
@@ -722,21 +753,23 @@ def _press_paste(run: Callable[[list[str]], dict]) -> str | None:
 
 
 def paste_text(env: Env, text: str, args: dict) -> Result:
-    """Puts text where the user's cursor is: clipboard + the paste keys (Ctrl+Shift+V in terminals), then gives
-    the old clipboard back. Never presses Enter, so nothing is sent."""
+    """Puts text where the user's cursor is: clipboard + the paste keys (Ctrl+Shift+V in terminals).
+    Never presses Enter, so nothing is sent."""
     def run(argv: list[str], timeout: float = 20) -> dict:
         return env.executor.run_argv(argv, tool_name="desktop.write_text", args=args, confirm=env.confirm,
-                                     resource_caps=False, timeout=timeout)  # wl-copy keeps serving the clipboard
-    old = run(["wl-paste", "--no-newline", "--type", "text/plain"])
-    put = _result(run(["wl-copy", "--", text]), "", "I couldn't use the clipboard.")
-    if not put.ok:
-        return Result(False, put.say, put.output)
+                                     resource_caps=False, timeout=timeout)
+    put = _copy(env, "desktop.write_text", text, args)
+    if "error" in put or put.get("returncode", 0) != 0:
+        log.warning("paste: the clipboard could not be set: %s", put.get("error") or put.get("stderr") or put)
+        return Result(False, "I'm not allowed to do that right now." if put.get("denied") else
+                      "I couldn't use the clipboard.", str(put.get("error") or ""))
+    log.info("paste: %d characters on the clipboard", len(text))
     time.sleep(0.15)
-    if _press_paste(run) is None:
+    how = _press_paste(run)
+    log.info("paste: keys pressed with %s", how) if how else log.warning("paste: no way to press the keys worked")
+    if how is None:
         return Result(True, "It's on your clipboard: press Control V to paste it.", text, speak=True)
-    if "error" not in old and old.get("returncode") == 0 and old.get("stdout"):
-        previous = old["stdout"]
-        threading.Timer(1.5, lambda: run(["wl-copy", "--", previous])).start()
+    # The text stays on the clipboard: if the keys went to the wrong window, Control V still has it.
     return Result(True, "Done, I pasted it.", text)
 
 
@@ -795,6 +828,14 @@ def _p_apps(text: str, env: Env) -> dict | None:
 def run_apps(a: dict, env: Env) -> Result:
     apps = env.apps()
     want = str(a.get("app") or "").strip()
+    task = str(a.get("for") or "").strip()
+    if task and not want:  # "which app can edit videos": the ones installed here, never ones from the internet
+        found = appdb.for_task(task, apps)
+        if not found:
+            return Result(True, "I don't see an installed app for that.")
+        names = [re.sub(r"\s*\(.*?\)", "", x.name).strip() or x.name for x in found]  # "(fixed)" isn't said
+        listed = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+        return Result(True, f"For that you have {listed}.")
     if not want:
         lines = [f"{x.name}: {x.comment}" if x.comment else x.name for x in apps]
         return Result(True, appdb.summary(apps) + " Ask me what one is for, or say open and its name.",
@@ -880,7 +921,10 @@ def run_switch(a: dict, env: Env) -> Result:
     if app is None:
         return Result(False, f"I couldn't find an app called {a.get('app') or 'that'}.")
     if env.on_bus(app.id):  # a running GNOME app raises its own window
-        return _argv(env, "switch_to_app", _activate_argv(app.id, "org.freedesktop.Application.Activate", "{}"),
+        token = env.activation() if env.activation is not None else None
+        # without the app's activation token GNOME may leave the window behind the others
+        data = "{'activation-token': <'%s'>}" % token if token and not re.search(r"['\\<>]", token) else "{}"
+        return _argv(env, "switch_to_app", _activate_argv(app.id, "org.freedesktop.Application.Activate", data),
                      f"Switching to {app.name}.", f"I couldn't switch to {app.name}.", {"app": app.id})
     if app.exe and app.exe != "flatpak" and not app.pwa and not env.running(app.exe):
         return _argv(env, "switch_to_app", ["gtk-launch", app.id], f"{app.name} wasn't open, so I'm opening it.",
@@ -901,13 +945,14 @@ def run_close(a: dict, env: Env) -> Result:
     if app is None:
         return Result(False, f"I couldn't find an app called {a.get('app') or 'that'}.")
     if app.pwa:
-        return Result(False, f"{app.name} runs inside your browser, so close its window instead.")
+        return Result(False, f"{app.name} is a window of your browser. I can't close one window, only the whole "
+                      "browser.")
     if env.on_bus(app.id):  # asks the app to quit, so it can save or ask first
         argv = _activate_argv(app.id, "org.freedesktop.Application.ActivateAction", "quit", "[]", "{}")
     elif app.exe == "flatpak" or not app.exe:  # flatpak kill is a hard kill; a launcher hides the real program
         return Result(False, f"I can't ask {app.name} to quit safely, so close its window instead.")
-    elif env.running(app.exe):
-        argv = ["pkill", "-TERM", "-x", "-u", str(os.getuid()), app.exe[:15]]  # the polite signal: it may save
+    elif (found := env.pids(app)):
+        argv = ["kill", "-TERM", *map(str, found)]  # the polite signal: it may save
     else:
         return Result(False, f"{app.name} isn't open.")
     return _argv(env, "close_app", argv, f"Closing {app.name}.", f"I couldn't close {app.name}.", {"app": app.id})
@@ -1169,7 +1214,7 @@ _TD_LEAD = re.compile(r"(?i)^(?:to|called|named|saying|that says|which says|abou
                       r"|that(?:\s+(?:i|we)\s+(?:need|have|must|should|want|got)(?:\s+to)?)?)\s+")
 _TD_PRONOUN = re.compile(r"(?i)(?:it|that|this|them|these|those|something|one)")
 _TD_ASKS = re.compile(r"(?i)\b(?:what|what's|whats|which|show|list|read|any|tell me|do i have|are there|how many)\b")
-_TD_ITEMS = re.compile(r"(?i)\b(?:todoist|to-?do(?:\s+list)?|tasks?)\b")
+_TD_ITEMS = re.compile(r"(?i)\b(?:todoist|to[- ]?do(?:\s+list)?|tasks?)\b")
 
 
 def _td_words(rest: str, noun: bool) -> str:
@@ -1362,7 +1407,9 @@ TOOLS: tuple[Tool, ...] = (
          {"request": {"type": "string", "description": "what to write, in the user's words"}}, run_write, _p_write,
          family="desktop", required=("request",)),
     Tool("installed_apps", "List the installed apps, or say what one installed app is for.",
-         {"app": {"type": "string", "description": "an app's name, empty for the whole list"}}, run_apps, _p_apps,
+         {"app": {"type": "string", "description": "an app's name, empty for the whole list"},
+          "for": {"type": "string", "description": "a task, to name the installed apps that do it"}},
+         run_apps, _p_apps,
          family="info", needs_args=False),
     Tool("list_folder", "Say which files are in a folder such as Downloads or Documents, without opening it.",
          {"folder": {"type": "string", "enum": list(FOLDERS)}}, run_list_folder, _p_list_folder,

@@ -388,3 +388,55 @@ GPU memory with the model loaded: Qwen 3.9 GB, Gemma 4.7 GB of 6. "Yours" times 
   81 %), reads the screen better (5/5 vs 4/5) and leaves more of the GPU free. With jiwo on, Gemma is a fair
   personal pick: quicker replies, fewer questions.
 - The new dictation example ("five no actually only two") is close to one test dictation, so 8/8 flatters both.
+
+## After the live test of 8 Nov (2026-11-13): rules first, English-only hearing
+
+The live test failed where every lab number here had passed: wake "36/36" used SuperTonic voices and routing
+"84.5 %" used typed sentences. So these numbers are lab numbers too; the user's own run is the proof.
+
+**Real requests** (`router/real_eval.py`, qwen3.5:4b with jiwo, actions faked; 32 steps added from 8 Nov's
+`history.db`, 93 in all):
+
+| | steps right | by rule (no model) | big model used | "Did you mean?" |
+|---|---|---|---|---|
+| The 61 older steps, 3.1.4 | 58 | 3 | 39 | 10 |
+| The 61 older steps, now | 60 | 19 | 36 | 4 |
+| The 32 steps of 8 Nov, now | 32 | 23 | 9 | 0 |
+
+On 8 Nov itself, live, those requests brought 3 false claims of an action, 5 "Did you mean?" answered yes and
+declined, 3 "I can't run commands". Still wrong now: "I can read." saves a trivial fact (as before).
+
+**Hearing** (`asr/english_check.py synth`: 20 of the user's sentences, 3 SuperTonic voices, 4 conditions, 240 clips):
+
+| | clean | fast (1.35x) | noise 10 dB | quiet (peak 0.04) | name heard | time |
+|---|---|---|---|---|---|---|
+| TDT v3 as shipped | 4.2 % | 21.7 % | 3.3 % | 4.2 % | 66/72 | 49 s |
+| TDT v3, English letters only | 4.2 % | 21.7 % | 3.3 % | 4.2 % | 66/72 | 49 s |
+| CTC 110M (English-only model) | 5.4 % | 21.2 % | 11.7 % | 5.8 % | 66/72 | 10 s |
+
+(word errors.) Blocking the non-English tokens changed no clip, and no SuperTonic clip ever came out in another
+alphabet, so this set can't show the fault: on 8 Nov the user's bare "Phoenix" was written "Феникс", "Пеникс" or
+"Финикс" 28 times and "Phoenix" 19 times. The block makes those spellings impossible; what it writes instead on
+the user's voice is unmeasured. `english_check.py dir <folder>` runs the three on the user's own recordings
+(Safety page, "Keep recordings of what I say", or `arecord`). CTC is no better and worse in noise, so TDT stays.
+
+**A quiet voice** (`asr/quiet_check.py`, 2026-11-13, after the user's run: names and "go to sleep" with 1 to 5
+voiced frames, or never recorded). 3 SuperTonic voices x 4 short phrases mixed into 3 recordings of the room
+(rms 0.023, peak 0.07, 97 % under 100 Hz), Silero voiced frames, clips of 36 with under 3 in brackets:
+
+| Speech peak | Mic as it is | High-pass 110 Hz, x4 (shipped) |
+|---|---|---|
+| 0.6 | 13.1 (0) | 11.8 (0) |
+| 0.2 | 13.2 (0) | 12.9 (0) |
+| 0.05 | 13.3 (0) | 13.4 (0) |
+| 0.03 | 10.9 (3) | 13.6 (0) |
+| 0.02 | 5.6 (11) | 13.2 (0) |
+| 0.015 | 2.7 (24) | 12.3 (0) |
+| 0.01 | 0.1 (35) | 6.6 (8) |
+
+Room alone: highest voice score 0.02 either way. Tried on the way: the high-pass alone changes nothing (the
+detector wants level), gain without it clips on the rumble (x4: 8.6 frames at 0.02, x8 worse than plain), x8 with
+it is no better than x4. Lab voices; the user's own run is the proof.
+
+**The clipboard** (measured with the real `wl-copy`): read with its output captured, it never returns (20.0 s
+timeout, text on the clipboard); with the output not read, at once. Every paste test had faked the executor.

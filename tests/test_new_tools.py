@@ -30,7 +30,7 @@ class Runs:
     def __init__(self):
         self.calls = []
 
-    def run_argv(self, argv, *, tool_name, args=None, confirm=None, resource_caps=True, timeout=20):
+    def run_argv(self, argv, *, tool_name, args=None, confirm=None, resource_caps=True, timeout=20, **kw):
         self.calls.append(argv)
         return {"returncode": 0, "stdout": "", "stderr": ""}
 
@@ -214,9 +214,9 @@ class AppAndFolderTests(unittest.TestCase):
         e.on_bus = lambda name: name == "org.gnome.Calculator"
         self.assertEqual(T.run_close({"app": "org.gnome.Calculator"}, e).say, "Closing Calculator.")
         self.assertIn("quit", e.executor.calls[-1])
-        e.running = lambda exe: exe == "vlc"
-        T.run_close({"app": "vlc"}, e)
-        self.assertEqual(e.executor.calls[-1][:3], ["pkill", "-TERM", "-x"])
+        e.pids = lambda app: [4242, 4243] if app.id == "vlc" else []
+        self.assertEqual(T.run_close({"app": "vlc"}, e).say, "Closing VLC.")
+        self.assertEqual(e.executor.calls[-1][-4:], ["kill", "-TERM", "4242", "4243"])
 
     def test_list_folder(self):
         tmp = tempfile.TemporaryDirectory()
@@ -262,7 +262,7 @@ class PageTests(unittest.TestCase):
 
 class ReviewFixTests(unittest.TestCase):
     def test_close_never_guesses_the_process(self):
-        e = env(running=lambda exe: True)
+        e = env(running=lambda exe: True, pids=lambda app: [])
         launcher = appdb.App("org.x.Tool", "Tool", (), "", "", ("Utility",))  # Exec started with python3
         flat = appdb.App("org.y.Flat", "Flat", (), "", "flatpak", ("Utility",))
         e.apps = lambda: APPS + [launcher, flat]

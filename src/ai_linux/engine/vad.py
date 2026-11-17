@@ -9,6 +9,35 @@ from ai_linux.paths import resource_path
 # Default OnnxRuntime is way to verbose, only show fatal errors
 ort.set_default_logger_severity(4)
 
+GAIN = 4.0  # how much louder the detector hears the mic than it is
+_TAPS = 511  # a high-pass at 110 Hz: nothing left at 50 Hz, everything from 150 Hz
+
+
+def _high_pass() -> NDArray[np.float32]:
+    k = np.arange(_TAPS) - (_TAPS - 1) / 2
+    low = np.sinc(2 * 110 / 16000 * k) * np.hamming(_TAPS)
+    taps = -low / low.sum()
+    taps[(_TAPS - 1) // 2] += 1
+    return taps.astype(np.float32)
+
+
+class Louder:
+    """The copy of the mic the detector hears: the rumble under 100 Hz taken out, the rest ``GAIN`` times louder.
+
+    Silero scores quiet speech low. At a speech peak of 0.015 over this laptop's mic noise (two thirds of it under
+    100 Hz) it found 0.6 of 14 frames, and 10 with this (bench/README.md, 2026-11-13); the user's "go to sleep" got
+    2 frames or none. The rumble goes first, or the gain would clip on it. Speech to text gets the mic as it is.
+    """
+
+    def __init__(self) -> None:
+        self._taps = _high_pass()
+        self._past = np.zeros(_TAPS - 1, dtype=np.float32)
+
+    def __call__(self, frame: NDArray[np.float32]) -> NDArray[np.float32]:
+        x = np.concatenate((self._past, frame))
+        self._past = x[-(_TAPS - 1):]
+        return np.clip(np.convolve(x, self._taps, "valid") * GAIN, -1.0, 1.0).astype(np.float32)
+
 
 class VAD:
     VAD_MODEL: Path = resource_path("models/ASR/silero_vad_16k_op15.onnx")

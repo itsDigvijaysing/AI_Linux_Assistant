@@ -53,8 +53,28 @@ def clean(text: str) -> str:
     return text[:FACT_CHARS].rstrip()
 
 
+# British and American spellings of one word compare equal: "favourite colour" was saved once and forgotten in
+# the other spelling, so the fact stayed (2026-11-08). Speech recognition writes either.
+_OUR = re.compile(r"^(col|fav|flav|hon|hum|lab|neighb|behavi|rum|harb|arm|vap|od|sav|endeav|glam|vig)our")
+_ISE = re.compile(r"^(organ|real|recogn|apolog|special|memor|priorit|summar|custom|emphas|critic|final|minim|maxim|"
+                  r"optim|util|visual|categor|author|character|synchron|standard|normal)is(e|ed|es|ing|ation|ations)$")
+_SPELL = {"centre": "center", "centres": "centers", "theatre": "theater", "metre": "meter", "litre": "liter",
+          "grey": "gray", "programme": "program", "programmes": "programs", "travelling": "traveling",
+          "travelled": "traveled", "cancelled": "canceled", "cancelling": "canceling", "jewellery": "jewelry",
+          "tyre": "tire", "tyres": "tires", "cheque": "check", "licence": "license", "defence": "defense",
+          "practise": "practice", "aluminium": "aluminum", "mum": "mom", "analyse": "analyze", "catalogue": "catalog",
+          "dialogue": "dialog", "favourite": "favorite", "favourites": "favorites", "doughnut": "donut",
+          "pyjamas": "pajamas", "moustache": "mustache", "whisky": "whiskey", "fibre": "fiber", "enrol": "enroll"}
+
+
+def _spell(word: str) -> str:
+    if word in _SPELL:
+        return _SPELL[word]
+    return _ISE.sub(r"\1iz\2", _OUR.sub(r"\1or", word))
+
+
 def _key(text: str) -> str:
-    return " ".join(re.findall(r"[a-z0-9']+", text.lower()))
+    return " ".join(_spell(w) for w in re.findall(r"[a-z0-9']+", text.lower()))
 
 
 # Words every fact shares (facts are written "They ... their ..."): matching on them deleted the wrong fact.

@@ -6,6 +6,7 @@ import difflib
 import re
 
 MATCH = 0.75  # similarity the heard word needs to the name
+LOOSE_MATCH = 0.6  # enough when the consonants are the same: "Finix" for "Phoenix" (0.8 as said)
 JOINED_MATCH = 0.85  # stricter for two heard words glued together: "where is" must not pass for "hermes"
 SEARCH_WORDS = 4  # the name must start within the first few words, as people say it
 # The test sentences; the name sits where people put it when they call the assistant.
@@ -27,9 +28,23 @@ def _sound(text: str) -> str:
     return text.replace("ph", "f").replace("oe", "e").replace("ee", "e")
 
 
+def _bones(text: str) -> str:
+    """The consonants as said: "phoenix", "fenix" and "finix" are all "fnx". Vowels are what gets misheard."""
+    out = ""
+    for ch in _sound(text):
+        if ch not in "aeiouy '" and ch != out[-1:]:
+            out += ch
+    return out
+
+
 def _same_name(heard: str, name: str) -> bool:
     """Close in spelling, or spelled differently but said the same: "Fenix" is far from "phoenix" on paper."""
-    return difflib.SequenceMatcher(None, heard, name).ratio() >= MATCH or _sound(heard) == _sound(name)
+    ratio = difflib.SequenceMatcher(None, heard, name).ratio()
+    if ratio >= MATCH or _sound(heard) == _sound(name):
+        return True
+    bones = _bones(name)  # only for names with enough consonants: "max" must not wake on "mix"
+    said = difflib.SequenceMatcher(None, _sound(heard), _sound(name)).ratio()
+    return len(bones) >= 3 and said >= LOOSE_MATCH and _bones(heard) == bones
 
 
 def is_name(text: str, wake: str) -> bool:

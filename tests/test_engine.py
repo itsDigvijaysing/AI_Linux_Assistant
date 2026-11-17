@@ -32,7 +32,7 @@ class FakeExecutor:
         self.gate = ActionGate(armed=armed, confirm_globs=["shell.run_command"])
         self.calls = []
 
-    def run_argv(self, argv, *, tool_name, args=None, confirm=None, resource_caps=True, timeout=20):
+    def run_argv(self, argv, *, tool_name, args=None, confirm=None, resource_caps=True, timeout=20, **kw):
         d = self.gate.check(tool_name, args)
         if not d.allowed:
             return {"error": "denied", "denied": True}
@@ -135,7 +135,11 @@ class RunTests(unittest.TestCase):
     def test_shell_needs_confirmation_and_denylist(self):
         self.assertFalse(T.run_command({"command": "uname -r"}, env(confirm=lambda r: False)).ok)
         r = T.run_command({"command": "uname -r"}, env(confirm=lambda r: True))
-        self.assertTrue(r.ok and r.summarise and "6.12.0" in r.output)
+        self.assertTrue(r.ok and "6.12.0" in r.output)
+        self.assertEqual((r.say, r.summarise), ("It says: 6.12.0", False))  # a short answer is read out as it is
+        e = env(confirm=lambda r: True)
+        e.executor.run_shell = lambda *a, **k: {"returncode": 0, "stdout": "file\n" * 40, "stderr": ""}
+        self.assertTrue(T.run_command({"command": "ls"}, e).summarise)  # a long one goes to the big model
         self.assertIn("won't do that", T.run_command({"command": "rm -rf /"}, env(confirm=lambda r: True)).say)
 
 
@@ -194,7 +198,7 @@ class BrainTests(unittest.TestCase):
     def test_confident_tool_runs_without_big_model(self):
         b, said, cues = self.make({"set_volume": 0.97, "none": 0.03})
         with mock.patch.object(brain_mod.llm, "chat", side_effect=AssertionError("big model called")):
-            turn = b.handle("volume to 25", "text", threading.Event())
+            turn = b.handle("sound to 25", "text", threading.Event())  # "volume to 25" is a rule now
         self.assertEqual(turn["route"], "small")
         self.assertEqual(turn["tools"][0]["args"], {"percent": 25})
         self.assertEqual((said, cues, turn["reply"]), ([], ["ok"], "Volume 25 percent."))  # a chime, not words
@@ -305,7 +309,7 @@ class BrainTests(unittest.TestCase):
             asked = []
             b.env.confirm = lambda req: asked.append(req) or answer
             with mock.patch.object(brain_mod.llm, "chat", side_effect=AssertionError("guessed with the big model")):
-                turn = b.handle("volume to 30", "text", threading.Event())
+                turn = b.handle("make the sound thirty percent", "text", threading.Event())  # no rule fits
             self.assertEqual(asked[0].detail, "Did you mean volume, 30?")
             self.assertEqual(bool(turn["tools"]), ran)
             self.assertEqual(turn["alts"], {"set_volume": 0.6, "none": 0.4})
@@ -488,7 +492,8 @@ class BrainTests(unittest.TestCase):
         def chat(base, model, msgs, **kw):
             seen.append(msgs[0]["content"])
             return iter([("text", "Hi."), ("done", {})])
-        with mock.patch.object(brain_mod.llm, "chat", side_effect=chat):
+        with mock.patch.object(brain_mod.llm, "chat", side_effect=chat), \
+                mock.patch.object(brain_mod.llm, "loaded", return_value=True):  # awake: it explains
             b.handle("send an email to John", "text", threading.Event())
         self.assertIn("isn't something you can do", seen[0])
         self.assertNotIn(" yet", seen[0])  # Qwen turned "can't do that yet" into "I can't tell a story yet"
@@ -621,8 +626,6 @@ class PasteTests(unittest.TestCase):
     def paste(self, ydotoold=True, detect="app", portal_rc=0, ydotool_rc=0):
         e = env()
         def run(argv, **kw):
-            if argv[0] == "wl-paste":
-                return {"returncode": 0, "stdout": "old clip", "stderr": ""}
             if argv[-1] == "detect":
                 return {"returncode": 0, "stdout": detect + "\n", "stderr": ""}
             if "paste" in argv[1:3]:
@@ -631,17 +634,20 @@ class PasteTests(unittest.TestCase):
                 return {"returncode": ydotool_rc, "stdout": "", "stderr": ""}
             return {"returncode": 0, "stdout": "", "stderr": ""}
         e.executor.run_argv = mock.Mock(side_effect=run)
-        with mock.patch.object(T, "_ydotoold_running", return_value=ydotoold), \
-                mock.patch.object(T.threading, "Timer") as timer:
+        with mock.patch.object(T, "_ydotoold_running", return_value=ydotoold):
             res = T.paste_text(e, "Thanks, see you at 5.", {})
-        steps = [c.args[0] for c in e.executor.run_argv.call_args_list][2:]  # after wl-paste and wl-copy
-        return res, steps, timer
+        calls = e.executor.run_argv.call_args_list
+        self.assertEqual(calls[0].args[0][0], "wl-copy")
+        self.assertIs(calls[0].kwargs["capture"], False)  # read, its output never ends: 20 s, then "failed"
+        self.assertIs(calls[0].kwargs["resource_caps"], False)  # a time-limited scope would kill the clipboard
+        steps = [c.args[0] for c in calls][1:]  # after wl-copy
+        return res, steps, [s for s in steps if s[0] == "wl-copy"]
 
-    def test_ydotool_pastes_and_the_old_clipboard_comes_back(self):
-        res, steps, timer = self.paste()
+    def test_ydotool_pastes_and_the_text_stays_on_the_clipboard(self):
+        res, steps, copied_again = self.paste()
         self.assertEqual(steps[-1], ["ydotool", "key", *T.YDOTOOL_KEYS["ctrl-v"]])
         self.assertTrue(res.ok and not res.speak)
-        self.assertEqual(timer.call_args.args[0], 1.5)
+        self.assertEqual(copied_again, [])  # keys sent to the wrong window: Control V still has the text
 
     def test_terminals_get_ctrl_shift_v(self):
         _res, steps, _t = self.paste(detect="terminal")
@@ -1561,7 +1567,7 @@ class NameTestEngineTests(unittest.TestCase):
     def test_confirm_shows_the_whole_command(self):
         e, events = self.make()
         long_cmd = "find ~/Downloads -name '*.tmp' -mtime +30 -print"
-        e._say("Should I run this command? Say yes or no.", f"Run this? {long_cmd} Say yes or no.")
+        e._say("Should I run this command?", f"Run this? {long_cmd}")
         kind, spoken, shown = e.say_q.get_nowait()[:3]
         self.assertNotIn(long_cmd, spoken)
         self.assertIn(long_cmd, shown)
@@ -2245,10 +2251,20 @@ class ListenLoopStateTests(unittest.TestCase):
         e = self.make()
         e.followup_until = time.monotonic() + 5
         e.set_state("followup")
-        self.voiced = 5  # any words here would go to the model, with no name to filter them
+        self.voiced = 2  # any words here would go to the model, with no name to filter them
         self.until(lambda: e.state == "listening", "the cough opened a recording")
         self.until(lambda: e.state != "listening", "stayed on listening")
         self.assertTrue(e.work.empty())
+
+    def test_one_word_in_a_window_is_heard(self):  # "stop", "play", "next": 3 to 7 voiced frames (2026-11-08)
+        e = self.make()
+        e._one = mock.Mock()
+        threading.Thread(target=e._work_loop, daemon=True).start()
+        e.followup_until = time.monotonic() + 5
+        e.set_state("followup")
+        self.voiced = 5
+        self.until(lambda: e._one.called, "the word was dropped as too short")
+        self.assertEqual(e._one.call_args.args[0], "audio")
 
     def test_a_cough_while_always_on_is_still_too_short(self):
         e = self.make("always")
@@ -2325,7 +2341,7 @@ class ListenLoopStateTests(unittest.TestCase):
         e = self.make()
         e.followup_until = time.monotonic() + 0.4
         e.set_state("followup")
-        self.voiced = 5
+        self.voiced = 2
         self.until(lambda: e.state == "listening", "the cough opened a recording")
         self.until(lambda: e.state == "idle", "stayed on listening")
 

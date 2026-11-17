@@ -79,6 +79,11 @@ class Canceller:
         with self._lock:
             self._forget()
 
+    def idle(self) -> bool:
+        """Nothing of ours is in the room: the mic passes untouched."""
+        with self._lock:
+            return not self.ok or (not self._sounds and self._tail <= 0)
+
     def pending(self) -> int:
         return max((s.size for s in self._sounds.values()), default=0)
 

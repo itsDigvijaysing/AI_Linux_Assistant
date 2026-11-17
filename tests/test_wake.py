@@ -12,6 +12,13 @@ NAMES = ("phoenix", "doraemon", "orion", "computer", "hey buddy")
 
 
 class Matcher(unittest.TestCase):
+    def test_the_name_with_a_misheard_vowel(self):  # English-only decoding spells the sounds it used to write in Russian
+        for heard in ("Finix.", "Fenix, open my files.", "Penix?", "Hey Phenix", "Feenix go to sleep"):
+            self.assertIsNotNone(wake.strip_wake(heard, "phoenix"), heard)
+        for heard in ("phonics is hard", "fix it", "finish it", "open my files", "felix is here", "next one"):
+            self.assertIsNone(wake.strip_wake(heard, "phoenix"), heard)
+        self.assertIsNone(wake.strip_wake("mix it", "max"))  # short names keep the strict match
+
     def test_every_test_sentence_contains_a_findable_name(self):
         for name in NAMES:
             for sentence in wake.phrases(name):

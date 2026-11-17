@@ -312,7 +312,7 @@ class UnsureRouterTests(unittest.TestCase):
                 mock.patch.object(b, "route", return_value=("todoist", 0.6, "jiwo", {"todoist": 0.6})):
             turn = b.handle("mark call mom as done", cancel=threading.Event())
         self.assertEqual(asked, ["Mark Call mom as done?"])
-        self.assertEqual((turn["reply"], turn["route"]), ("Marked Call mom as done.", "small"))
+        self.assertEqual((turn["reply"], turn["route"]), ("Marked Call mom as done.", "rule"))  # a plain order: the rules take it
 
     def run_with_actions(self, armed, args):
         import threading

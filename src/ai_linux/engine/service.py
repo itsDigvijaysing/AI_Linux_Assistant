@@ -29,8 +29,11 @@ FRAME_S = 0.032  # one 512-sample VAD frame at 16 kHz
 PREROLL = 20  # frames kept before speech starts (~0.64 s)
 END_SILENCE = 22  # silent frames that end an utterance (~0.7 s)
 MAX_FRAMES = 470  # ~15 s
-MIN_SPEECH = 8  # voiced frames for a real utterance (~0.25 s)
+MIN_SPEECH = 8  # voiced frames of a sentence (~0.25 s): the least while dictating or always listening
 MIN_NAME = 2  # waiting for the name: only the name can act on the words, and a quick "Phoenix" scores this low
+# After the name or a reply, a request can be one word ("stop", "play", "next"): 3 to 7 voiced frames, dropped as
+# too short on 2026-11-08. GLaDOS has no minimum; 3 still keeps out the 1-frame clicks that are most of the noise.
+MIN_WORD = 3
 LISTEN_VAD = 0.5  # voice probability that starts a recording while we are silent (Silero's default)
 BARGE_VAD = 0.3  # echo cancelling eats half the user's frames while we talk; our cancelled voice stays well under
 BARGE_WINDOW, BARGE_FRAMES = 12, 5  # 5 voiced of the last 12 frames (~0.4 s) pause the reply (2026-10-30 tests)
@@ -41,9 +44,11 @@ DICTATE_IDLE_S = 300.0  # only a forgotten dictation: "stop dictating" ends it, 
 DICTATE_END_SILENCE = 47  # ~1.5 s: while dictating a short pause to think stays in one recording
 DICTATE_CUT_FRAMES, DICTATE_CUT_SILENCE = 300, 8  # past ~10 s the next ~0.25 s pause ends it: MAX_FRAMES cuts words
 CONFIRM_S = 55.0  # a confirmation not answered by then is a no (the app's dialog gives up at the same time)
+ANSWER_WAIT_S = 8.0  # a spoken question waits this long after its last word, asks once more, then takes it as a no
 LISTEN_NOW_S = 8.0  # hotkey: how long to wait for speech to start
 PTT_END_S = 0.5  # hold-to-talk released: what was recorded is still "asked", then listening ends
 NAME_TEST_S = 20.0  # a name-test sentence must be heard within this
+RECORDINGS_KEPT = 300  # "Keep recordings of what I say": the newest this many, on this computer only
 JUNK = {"", "yeah", "yes", "mm", "hmm", "uh", "um", "ah", "oh", "okay", "ok", "you", "the", "a", "and", "so"}
 
 
@@ -108,6 +113,7 @@ class Engine:
         self._live_open = False
         self._live_prev: list[str] = []
         self._live_shown = False
+        self._brief: set[float] = set()  # start times of recordings under MIN_SPEECH still waiting for their words
 
     # settings and helpers
 
@@ -147,7 +153,7 @@ class Engine:
                   cue=self.cue, knowledge=Knowledge(on_change=lambda: self.emit({"ev": "knowledge"}),
                                                     names=lambda: self.setting("user_name")),
                   setting=self.setting, timers=self.timers, secret=self._secrets.get,
-                  activation=self.take_activation)
+                  activation=self.take_activation, set_name=self._set_name)
         try:
             self.tts = SpeechSynthesizer(self._voice_id(self.s.get("voice")))
             self.asr = self._new_asr()
@@ -252,7 +258,7 @@ class Engine:
             self.gate.confirm_globs = self._confirm_globs()
         if self.s.get("voice") != old.get("voice") and self.tts is not None:
             self._set_voice(str(self.s.get("voice")), announce=False)
-        stt = ("stt_engine", "stt_device")
+        stt = ("stt_engine", "stt_device", "stt_language")
         if any(self.s.get(k) != old.get(k) for k in stt) and self.asr is not None:
             threading.Thread(target=self._reload_asr, daemon=True).start()
         if self.s.get("listen_mode") != old.get("listen_mode") and self.audio is not None and self.state != "loading":
@@ -299,7 +305,8 @@ class Engine:
 
     def _new_asr(self):
         from ai_linux.engine.asr import get_transcriber
-        asr = get_transcriber(str(self.s.get("stt_engine") or "parakeet-tdt"), str(self.s.get("stt_device") or "cpu"))
+        asr = get_transcriber(str(self.s.get("stt_engine") or "parakeet-tdt"), str(self.s.get("stt_device") or "cpu"),
+                              str(self.s.get("stt_language") or "en"))
         device = getattr(asr, "device", "cpu")
         err = getattr(asr, "device_error", "")
         log.info("speech recognition on %s%s", device, f" ({err})" if err else "")
@@ -528,6 +535,17 @@ class Engine:
         return (self.s.get("listen_mode") == "always" or self.ptt or now < self.armed_until
                 or now < self.followup_until)
 
+    def _min_voiced(self, started: float) -> int:
+        """The fewest voiced frames a recording that began at ``started`` needs to be worth transcribing."""
+        if self.dictating:
+            return MIN_SPEECH
+        if self.confirming:
+            return MIN_WORD  # a quick "yes" has 3 to 7; 2-frame clicks were once written as "Yeah." (2026-11-08)
+        if not self._wake_free(at=started):
+            return MIN_NAME  # only the name can act on these words
+        asked = self.ptt or started < self.armed_until or started < self.followup_until
+        return MIN_WORD if asked else MIN_SPEECH  # always listening and nobody asked: only whole sentences
+
     def _pause_reply(self) -> None:
         """Barge-in: silence the reply but keep it until the recording shows whether the user spoke."""
         self._hold_resume = False
@@ -544,6 +562,7 @@ class Engine:
         except Exception:
             log.exception("transcribing a barge-in")
             heard = ""
+        self._keep_recording(audio, heard)
         if not self._hold.is_set():  # settled meanwhile (the user kept talking, or a cancel)
             return
         if echo_of(heard, self._recent_speech()):
@@ -559,6 +578,25 @@ class Engine:
     def _words_for_log(self, text: str) -> str:
         """What was heard, for engine.log: only its length when "Keep what I say in the log" is off."""
         return repr(text) if self.s.get("log_heard", True) else f"{len(text)} characters"
+
+    def _keep_recording(self, audio: np.ndarray, text: str) -> None:
+        """A live mishearing can only be fixed if it can be replayed: tests with made-up voices all passed."""
+        if not self.s.get("keep_recordings"):
+            return
+        try:
+            import soundfile as sf
+
+            from ai_linux.paths import STATE_DIR
+            folder = STATE_DIR / "recordings"
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+            stamp = time.strftime("%Y%m%d-%H%M%S") + f"-{int(time.time() * 1000) % 1000:03d}"
+            sf.write(folder / f"{stamp}.wav", audio, 16000)
+            (folder / f"{stamp}.txt").write_text(text)
+            for old in sorted(folder.glob("*.wav"))[:-RECORDINGS_KEPT]:
+                old.unlink(missing_ok=True)
+                old.with_suffix(".txt").unlink(missing_ok=True)
+        except Exception:
+            log.exception("keeping a recording")
 
     def _recent_speech(self) -> str:
         return f"{self._said_before} {self._saying}"
@@ -671,16 +709,19 @@ class Engine:
                 audio = np.concatenate(rec)
                 recording, rec, pre = False, [], collections.deque(maxlen=PREROLL)
                 held = self._hold.is_set()
-                enough = voiced >= (MIN_SPEECH if self.dictating or self._wake_free(at=started) else MIN_NAME)
+                enough = voiced >= self._min_voiced(started)
                 log.info("recorded %.1fs, %d voiced frames, peak %.3f%s", len(audio) / 16000, voiced, loudest,
                          ", checking the words" if held else "" if enough else ", too short: dropped")
                 if held:
                     self._barge_verdict(audio)
                 elif enough:
+                    if voiced < MIN_SPEECH:
+                        self._brief.add(started)  # maybe one word, maybe a click: no "didn't catch that" sound
                     self.work.put(("audio", audio, started))
                     if self.armed_until:  # being transcribed: not "nothing was said"
                         self.armed_until = time.monotonic() + LISTEN_NOW_S
                 else:
+                    self._keep_recording(audio, "(too short: dropped)")
                     self._after_noise()
                 self.emit({"ev": "level", "v": 0.0, "src": "mic"})
 
@@ -716,8 +757,8 @@ class Engine:
     def _settle(self) -> None:
         """Back to what goes on: the hotkey or hold-to-talk, a request being answered, a window, or nothing."""
         now = time.monotonic()
-        if self.ptt or now < self.armed_until:
-            self.set_state("listening")
+        if self.ptt or now < self.armed_until or (self.confirming and not self.speaking):
+            self.set_state("listening")  # also while our question waits for its answer
         elif self._busy and not self.cancel.is_set():
             self.set_state("thinking", self._think_detail)
         elif self.dictating or now < self.followup_until:
@@ -767,6 +808,8 @@ class Engine:
         if kind == "heard":
             text, wake_free, asked = str(payload).strip(), True, True  # mid-conversation: no wake word needed
         elif kind == "audio":
+            brief = t_start in self._brief
+            self._brief.discard(t_start)
             t_start = t_start if t_start > 0 else time.monotonic()  # 0: no start time known
             wake_free = self._wake_free(at=t_start)
             pressed = self.ptt or t_start < self.armed_until
@@ -776,6 +819,7 @@ class Engine:
                 text = (self.asr.transcribe(payload) or "").strip()  # deterministic: a retry decodes the same
             asr_s = time.monotonic() - t0
             log.info("heard %s (%.2fs)", self._words_for_log(text), asr_s)
+            self._keep_recording(payload, text)
             if self.armed_until:
                 self.armed_until = 0.0
         if kind == "audio" and time.monotonic() < self.name_test_until:
@@ -822,7 +866,7 @@ class Engine:
             if " ".join(_words(text)) in JUNK:
                 self._clear_live()
                 self._after_noise()
-                if self.called and wake_free:
+                if self.called and wake_free and not (kind == "audio" and brief):
                     self.cue("unclear")  # spoken to after being called, but no words came through
                 return
             if (self.s.get("listen_mode") == "always" and self.s.get("addressed_check") and not asked
@@ -974,6 +1018,11 @@ class Engine:
                 log.exception("speaking")
                 self.speaking = False
                 self.notice("error", f"Couldn't speak the reply: {exc}")
+            if self.confirming and self.say_q.empty() and not cancel.is_set() and not self._hold.is_set():
+                # The question is over. Left on "speaking", the answer had to interrupt it like a barge-in:
+                # 5 voiced frames of 12, which a quick "yes" never has (2026-11-08: dropped, then 51 s of nothing).
+                self.speaking = False
+                self.set_state("listening")
             if item[0] == "wait" and self._busy and self.say_q.empty() and not cancel.is_set():
                 self.speaking = False
                 self.set_state("thinking", self._think_detail)  # the big model is still loading
@@ -1057,25 +1106,47 @@ class Engine:
         cmd = (request.command or "").strip()
         if request.detail:  # the router was unsure what was meant
             question = request.detail
-            self._say(f"{question} Say yes or no.")
+            shown = ""
         else:
             question = f"Should I run {cmd}?" if cmd and len(cmd) <= 40 else "Should I run this command?"
-            self._say(f"{question} Say yes or no.", f"Run this? {cmd} Say yes or no." if cmd else "")
+            shown = f"Run this? {cmd}" if cmd else ""
+        self._say(question, shown)  # never "say yes or no": its own echo was heard as "Yes." (2026-11-08)
         self.confirming = True
         was_capturing = self.capturing
         self._capture(True)
         deadline = time.monotonic() + CONFIRM_S
+        asked, quiet_since = 1, None
         try:
             while not ev.is_set() and time.monotonic() < deadline and not self.cancel.is_set():
-                self.followup_until = time.monotonic() + 5  # the answer needs no wake word
+                now = time.monotonic()
+                self.followup_until = now + 5  # the answer needs no wake word
+                if self.speaking or not self.say_q.empty() or self._live_open:
+                    quiet_since = None  # the wait starts when the question ends, and not while they talk
+                elif quiet_since is None:
+                    quiet_since = now
+                elif now - quiet_since > ANSWER_WAIT_S:
+                    if asked >= 2:
+                        log.info("the question got no answer: a no")
+                        break
+                    asked, quiet_since = asked + 1, None
+                    self._say(f"Sorry, I didn't hear you. {question}", shown)
                 try:
-                    kind, payload, _t = self.work.get(timeout=0.2)
+                    kind, payload, _t = self.work.get(timeout=min(0.2, ANSWER_WAIT_S / 4))
                 except queue.Empty:
                     continue
                 if kind == "audio":
+                    self._brief.discard(_t)
                     with self._asr_lock:
                         reply = (self.asr.transcribe(payload) or "").strip()
+                    self._keep_recording(payload, reply)
                     self._clear_live()
+                    if (_t + PREROLL * FRAME_S < self._spoke_until + ECHO_TAIL_S
+                            and own_words(reply, self._recent_speech())):
+                        log.info("the question's own words, dropped %s", self._words_for_log(reply))
+                        if self._false_barges < FALSE_BARGES:  # it cut the question short: say it whole, mic deaf
+                            self._false_barges = FALSE_BARGES
+                            self._say(question, shown)
+                        continue
                 else:
                     reply = str(payload)
                 answer = self.brain.yes_no(question, reply)
@@ -1105,6 +1176,12 @@ class Engine:
         self.s["voice"] = voice
         if announce:
             self.emit({"ev": "voice", "voice": voice})
+        return True
+
+    def _set_name(self, name: str) -> bool:
+        """"Call me Dee": the engine uses it at once, the app saves it."""
+        self.s["user_name"] = name
+        self.emit({"ev": "user_name", "name": name})
         return True
 
     @staticmethod

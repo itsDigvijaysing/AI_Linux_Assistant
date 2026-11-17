@@ -142,8 +142,8 @@ and `engine` groups; `requirements-engine.txt` stays the engine's source of trut
   what was heard, barge-ins, dropped speech and spoken confirm replies give the length, not the words
   (`Engine._words_for_log`: "heard 42 characters"); the decision is on that line or the next one.
 - **Confirmations** show a dialog and, with audio, can be answered by voice (`spoken_confirm`); `confirm_done` closes it.
-  The pill shows the whole command ("Run this? <cmd> Say yes or no.") while the voice says "this command"
-  (`Engine._say(text, shown)`).
+  The pill shows the whole command ("Run this? <cmd>") while the voice says "this command"
+  (`Engine._say(text, shown)`). The question never says "yes or no" (see Spoken answers, 2026-11-13).
 - **Name:** the app is **Phoenix** wherever people see it (`paths.APP_NAME`: window, desktop entry, autostart, About,
   onboarding, tray, shortcut dialog). App id, folders, the `ai_linux` package and `bin/ai-linux-app` keep ai-linux.
 - **Knowledge** (`knowledge.py`, gi-free, `~/.local/share/ai-linux/knowledge.json`, 0600, flock + re-read on mtime so
@@ -229,7 +229,9 @@ and `engine` groups; `requirements-engine.txt` stays the engine's source of trut
   (`engine/asr/ov_encoder.py`), the decoder and joiner stay on the CPU. Input is padded to whole seconds (each new
   length costs ~0.6 s of compiling, cached in `~/.cache/ai-linux/openvino`, ~1.3 GB) and every length up to 15 s is
   warmed in the background at start (first ever ~10 s + ~11 s, later ~1.3 s + ~4 s). Any failure falls back to the CPU
-  and the `{"ev": "model", "name": "speech"}` event says why. CTC always runs on the CPU.
+  and the `{"ev": "model", "name": "speech"}` event says why. CTC always runs on the CPU. The mel step keeps numpy on
+  one thread (`max_threads: 1` in the model yaml) with one `threadpoolctl` controller made at load: a new scan of the
+  loaded libraries on every decode deadlocked start-up 1 time in 3 when jiwo loaded OpenVINO meanwhile (2026-11-07).
 - **Live words** (`engine/live_text.py`, `live_text` setting): while recording, the utterance so far is decoded again
   about every 0.6 s (slower if a decode takes longer), one decode at a time, under the same lock as the final decode.
   `{"ev": "partial", "text", "stable", "final"}`: `stable` counts the leading words two updates agree on. Without the
@@ -306,8 +308,9 @@ and `engine` groups; `requirements-engine.txt` stays the engine's source of trut
 - **Short recordings** (`engine/service.py`, 2026-10-31): while waiting for the name, 2 voiced frames (`MIN_NAME`) are
   enough to transcribe, since only the name can act on the words. On the plain mic a quick "Phoenix" scored 3, 6 and 7
   frames: live words recognised it, the state lit up, then the old limit of 8 threw it away (0 such drops in 18 bare
-  names on the old chain, 3 in 5 on the new; why it scores lower isn't traced, recordings aren't saved). In a window, or
-  always on, `MIN_SPEECH` (8) stays, because there any words go to the model.
+  names on the old chain, 3 in 5 on the new; why it scores lower isn't traced). Since 2026-11-13
+  (`Engine._min_voiced`): our own question, a follow-up window or the hotkey 3 (`MIN_WORD`: "stop", "play", "next"
+  were dropped at 8), dictation and always-on with nobody asked stay at 8.
 - **Names that sound alike** (`wake.py`, 2026-10-31): a name also matches when it is spelled differently but said the
   same (`_sound`: ph, oe, ee), since a bare "Phoenix" came back from Parakeet as "Fenix." and was ignored. Spelling
   distance stays as it was, so "Felix" doesn't wake it.
@@ -343,6 +346,97 @@ and `engine` groups; `requirements-engine.txt` stays the engine's source of trut
   only the name. `SUMMARY` uses only the tool's output and gives a count and the first few of a long list.
   `bench/router/real_eval.py` runs the Brain on your own requests (local cases, git-ignored) with actions faked.
 - Measurements and model choices: `bench/README.md`.
+
+## Fixes from the live test of 8 Nov (2026-11-13, lab-tested only: the user's own run is the proof)
+Each cause was read from `engine.log` / `history.db` of 8 Nov first; tests in `tests/test_answers_live.py`,
+`test_intents.py`, `test_clipboard_hang.py`, `test_stt_language.py`, `test_recordings.py`.
+- **Spoken answers** (`service._confirm_by_voice`, `answers.py`): after a question was spoken the engine stayed on
+  "speaking", so the answer had to pass the barge-in test (5 voiced frames of 12) and then `MIN_SPEECH`; a quick
+  "yes" has 3 to 7, was dropped, and the question waited out `CONFIRM_S` (log 03:14:17 to 03:15:08). Now: the end
+  of the question clears `speaking` and shows listening; an answer needs 3 voiced frames (`MIN_WORD`: 2-frame noises were written as "Yeah."); the wait is
+  `ANSWER_WAIT_S` (8 s) after the last word, one "Sorry, I didn't hear you" re-ask, then a no. The question no
+  longer ends in "Say yes or no" (its own echo was heard as "Yes."), words of the question heard back are dropped
+  and the question is said again with barge-in off. "Okay, no" is a no (`answers.says_no`). Standard practice kept:
+  fixed yes/no words first, the small model only for other wordings (`Brain.yes_no`).
+- **Rules before the router** (`engine/intents.py`, as Home Assistant and OpenWhispr do): a sentence that starts
+  with a command verb and whose details the tool's own parser reads runs with no model (`route` = "rule"): open /
+  switch / close apps and folders, volume, brightness, lock, screenshot, time, status, timers, Todoist, media,
+  search, voice, settings, terminal, Night Light, Do Not Disturb, "run the command X", "which app can X", screen
+  and write-a-reply. Negations and everything else still go to the router. "Close it" is the app last opened
+  (`Brain.last_app`). The gate, denylist and confirmation are unchanged.
+- **The big model stays asleep when it can't help:** an unsure action is asked about only if code or the small
+  model fills its details (`fill(big=False)`); a short order nothing could place gets `UNPLACED` unless the big
+  model is already loaded. There is no "may I wake the big model" question.
+- **Claims** (`engine/claims.py`, after OpenWhispr's `actionClaims.ts`): chat has no action tools, so a first
+  sentence that reports an action ("Opening text editor.") is not spoken; `claims.SORRY` is, and the fact saved
+  with it is dropped.
+- **English only** (`asr/tdt_asr.english_only`, setting `stt_language` "en" | "any"): tokens with a non-English
+  letter are blocked in the TDT decoder, so "Phoenix" can't come out as "Феникс" (28 of 47 bare names on 8 Nov).
+  SuperTonic voices show no change (`bench/asr/english_check.py`: 0 of 240 clips worse); they never produced
+  Cyrillic, so only the user's voice proves it. `wake._bones`: the name also matches with a misheard vowel
+  ("Finix").
+- **Paste** (`tools._copy`, `Executor.run_argv(capture=False)`): `wl-copy` leaves a child that holds the output
+  pipes, so every copy waited out the 20 s timeout and counted as failed: the keys were never pressed (the
+  "21 s" dictation). Measured with the real `wl-copy` on 2026-11-13. The text now stays on the clipboard after the
+  paste. Whether the keys land in the user's window is still unchecked (it would type into the desktop).
+- **Small ones:** British and American spellings are one fact (`knowledge._spell`); "call me Dee" / "what's my
+  name" (`Brain._name_rule`, `user_name` event); a story never uses the user's name (prompt); `installed_apps`
+  takes `for` ("which app can edit video": installed apps only, `apps.for_task`); short command output is read
+  out, long output goes to the big model; YouTube "play" without Web Access says why it only opened the results;
+  `switch_to_app` passes the activation token; `keep_recordings` (Safety page, off by default) keeps the newest
+  300 utterances as sound files in `~/.local/state/ai-linux/recordings` for replay.
+
+## After the user's run of 13 Nov: quiet voices (lab-tested only)
+The run (engine.log 09:09 to 09:17): every bare "Phoenix" that reached speech to text was written "Phoenix" (8 of
+8, none in Russian letters), and "go to sleep" ran by rule 6 times. What failed was before that, in the detector:
+1 of 9 names had 1 voiced frame and was dropped, 1 "go to sleep" had 2, and twice nothing was recorded at all in
+the 7 to 10 s after the name. The ones that passed had 2 to 14 frames for about 20 frames of speech.
+- **Cause, measured** (`bench/asr/quiet_check.py`): the mic's own noise is rms 0.023, 97 % of it under 100 Hz, so
+  the "peak" in the log is mostly rumble and the speech in it was quiet. Silero's score falls with loudness: at a
+  speech peak of 0.02 over that noise it finds 5.6 of 13 frames, at 0.015 2.7. PipeWire's echo module (dropped on
+  31 Oct) had a high-pass and gain control in front; the plain mic has neither. This is the untraced "scores lower
+  on the new chain" of 31 Oct.
+- **Fix** (`engine/vad.py` `Louder`, `audio._read_loop`): the detector hears a copy with a 110 Hz high-pass
+  (511-tap FIR, 0.02 ms a frame) and 4 times the level; 13.2 and 12.3 frames at those two peaks, room noise alone
+  still scores 0.02. Speech to text and recordings get the mic as it is. While we make a sound a second
+  detector on the plain signal decides (see the evening run below): the barge-in numbers were measured on it.
+- **Unproven**: the user's voice. Risk to watch: more recordings started by far voices or a TV (in wake mode they
+  cost a transcription, nothing acts without the name).
+
+## After the user's second run of 13 Nov (09:29, recordings kept; lab-tested only)
+With the louder detector copy: 12 of 12 "Phoenix" + "go to sleep" pairs and 6 of 6 in one breath (10 to 20 voiced
+frames, were 2 to 14). Spoken yes and no both worked; dictation pasted with ydotool in under a second.
+- **No wake after minutes of quiet** (`audio.QUIET_RESET`): Silero keeps a memory and room noise dulls it. The
+  "Phoenix" after a 2.5 min gap scored 3 frames live, 20 replayed into a fresh detector; on 14 of the user's clips
+  at a fifth of their level, 20.6 frames fresh, 9.8 after 2 min of room noise, 19.6 when the detector is reset
+  after 2 s without a voice. That reset is now done in `_read_loop`.
+- **"Opening WhatsApp Web", nothing opened** (`apps._program_gone`): the launcher was a web app of Brave, which is
+  no longer installed; `setsid -f gtk-launch` always exits 0. Launchers whose program is missing are no longer
+  apps, so Chrome's WhatsApp Web is found. A launch that fails after forking is still not seen.
+- **"Opening a terminal", no new window** (`tools.run_terminal`): Ptyxis was already running and a launch only
+  activates it. Now `ptyxis --new-window` (`gnome-terminal --window`).
+- **Rules** (`intents.py`): "closed"/"opened" at the start are heard for "close"/"open"; "run Chrome" and "run the
+  terminal" open them; "run the command in terminal" asks which command (it ran "in terminal"). `claims.py` also
+  catches "Closed the text editor."; dictation ends on "dictation complete".
+
+## After the user's evening run of 13 Nov (22:41; lab-tested only)
+Worked live: no wake failure after the restart, WhatsApp Web opened through Chrome, "open text editor" then "close
+it", Todoist's list for today, "go to sleep" as an interruption.
+- **"It hears itself"** (`audio._read_loop`, `_vad_plain`): our own voice counted as an interruption in 5 of 14
+  replies (1 of 14 that morning, 0 of 64 on 8 Nov): "Google Chrome isn't open" restarted twice, "You have 50
+  tasks" was heard as the request "You have this.". The one change in between was the detector starting fresh
+  after quiet (`QUIET_RESET`): a fresh Silero is more sensitive, also to what echo cancelling leaves of our voice.
+  Now two detectors hear every frame: the listening one (louder copy, reset after quiet) and one on the plain
+  signal that is never reset, as before 13 Nov, which decides while we make a sound (`Canceller.idle()` false).
+  Not replayed: recordings were off that evening, so the cause rests on the rates and the mechanism.
+- **"Google Chrome isn't open"** (`apps.pids`, `tools.run_close`): Chrome starts through a script and runs as
+  "chrome", so the program-name check failed. The processes to ask are now found by the scope GNOME started the
+  app in (`app-gnome-<desktop id>-<pid>.scope` under the user's `app.slice`), then the program name, then programs
+  living beside a start script; they get `kill -TERM`. A browser's web app (WhatsApp Web) has no process of its
+  own: closing one window of another app is not possible on GNOME Wayland without an extension, and it says so.
+- "my to do list" (two words) now reaches Todoist by rule.
+- Seen, not fixed: 5 short recordings about a second after a reply ended (1 to 4 voiced frames, dropped or heard
+  as nothing): likely the end of our own sound through the louder copy.
 
 ## Open work (2026-11-03)
 - Routing: the Brain was run end to end on 55 of the user's real requests on 2026-11-03 (`bench/README.md`, last

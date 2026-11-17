@@ -20,18 +20,23 @@ Demo video (v2, the older GNOME Shell extension version): https://www.youtube.co
 - **Battery and charger profiles.** The models are picked once. On battery, a small decision model on the Intel GPU
   picks the command; anything it is unsure of, and all chat, goes to the big model on the NVIDIA GPU. On the charger
   the big model does everything by default. Each profile has its own Speed and can turn the small model on or off.
+- **Plain commands need no model.** A sentence that starts with a command verb ("open Chrome", "close it", "lock
+  the screen", "set a timer for ten minutes") is matched by rules first and runs at once; everything else goes to
+  the models. The safety gate applies either way.
 - **Safe actions.** Every action that changes something goes through one gate: catastrophic commands are blocked,
   risky ones ask first (a dialog, or a spoken yes or no). No sudo at runtime, ever.
 - **Tools you can extend.** Built-in desktop tools plus any MCP server you add in Tools.
 - **Screen reading.** The big model can look at a screenshot to answer "what's on my screen".
 - **Live words.** What you say appears as you speak, in the pill and on Home; the reply shows as it is spoken.
 - **Knowledge.** Facts you keep for good, plus facts it learns from conversations that fade after 14 days. Say
-  "remember that..." or "forget that...", or edit them in the Knowledge window.
+  "remember that..." or "forget that...", or edit them in the Knowledge window. "Call me Dee" sets your name.
 - **Speed** on Home, one row: Save Battery (the big model loads when needed, freed after 2 minutes), Automatic (kept
   30 minutes) or Max Performance (stays loaded). The pill shows when it is starting and when the big model takes over.
 - **History** of every turn, searchable, kept on disk only. **New Session** on Home starts a fresh conversation.
 - **Logs** stay small: each rotates at 1 MB. Turn off "Keep what I say in the log" on the Safety page and the log
-  keeps only how long each sentence was, not your words.
+  keeps only how long each sentence was, not your words. "Keep recordings of what I say" (same page, off by
+  default) saves the newest 300 things you said as sound files in `~/.local/state/ai-linux/recordings`, to replay
+  a mishearing; they never leave the computer.
 - **Health page** that checks every part (audio, echo cancellation, GPUs, Ollama, models, shortcut, tray) and says how to fix what is missing.
 
 ## Models
@@ -44,6 +49,10 @@ Demo video (v2, the older GNOME Shell extension version): https://www.youtube.co
 | Voice | SuperTonic (ONNX) | CPU | other SuperTonic voices |
 
 How they were chosen, with every measurement: [bench/README.md](bench/README.md).
+
+Speech recognition writes English letters only by default, so a name can't come out in another alphabet. There is
+no switch for it yet: set `"stt_language": "any"` in `~/.config/ai-linux/app.json` for all 25 languages Parakeet
+TDT knows.
 
 ## Requirements
 
@@ -85,8 +94,9 @@ Other ways to start: `bin/ai-linux-app --background` (tray only), `--demo` (simu
 
 ```
 GTK4 app (system Python)                    engine child process (venv)
-  window, tray, pill, hotkey   <-- JSON -->   mic -> VAD -> Parakeet -> router -> tools / big model -> SuperTonic
-  settings, history, health                   router: small model (Intel GPU) or big model (NVIDIA, Ollama)
+  window, tray, pill, hotkey   <-- JSON -->   mic -> VAD -> Parakeet -> rules / router -> tools / big model -> SuperTonic
+  settings, history, health                   rules: plain commands, no model (engine/intents.py)
+                                              router: small model (Intel GPU) or big model (NVIDIA, Ollama)
 ```
 
 - `src/ai_linux/`: the app. `engine/` is the speech loop, `safety/` the action gate and denylist, `ui/` the pages.
@@ -115,7 +125,7 @@ OpenVINO or a downloaded model skip themselves when those are missing.
 ```
 
 ```bash
-~/.local/share/ai-linux/venv/bin/python -m unittest tests.test_laya tests.test_engine tests.test_new_tools tests.test_dictation tests.test_wake tests.test_echo tests.test_live_text tests.test_states
+~/.local/share/ai-linux/venv/bin/python -m unittest tests.test_laya tests.test_engine tests.test_new_tools tests.test_dictation tests.test_wake tests.test_echo tests.test_live_text tests.test_states tests.test_answers_live tests.test_intents tests.test_recordings tests.test_stt_language tests.test_clipboard_hang tests.test_quiet_voice
 ```
 
 GitHub runs both on every push and pull request (`.github/workflows/tests.yml`: Python 3.14 on Ubuntu 24.04, with
@@ -124,7 +134,9 @@ PyGObject from pip for the app's suite).
 ## Status
 
 v3 is a full rewrite as one desktop app. Working and tested: the app, engine, profiles, models, safety gate, MCP
-tools, history, knowledge and health checks. Still to do: a long live voice run on the real desktop.
+tools, history, knowledge and health checks. The newest pieces (rule-matched commands, English-only speech
+recognition, a louder high-passed copy of the microphone for the voice detector so quiet speech is caught) are
+lab-tested and have had only short live runs. Still to do: a long live voice run on the real desktop.
 
 ## License
 

@@ -6,12 +6,13 @@ Adapted from GLaDOS (MIT): LICENSES/GLaDOS.txt.
 from __future__ import annotations
 
 
-def get_transcriber(engine: str = "parakeet-tdt", device: str = "cpu"):
-    """``device`` intel-gpu puts TDT's encoder on the Intel GPU (falls back to the CPU); CTC always uses the CPU."""
+def get_transcriber(engine: str = "parakeet-tdt", device: str = "cpu", language: str = "en"):
+    """``device`` intel-gpu puts TDT's encoder on the Intel GPU (falls back to the CPU); CTC always uses the CPU.
+    ``language`` "en" keeps TDT (25 languages) to English letters; CTC is an English-only model."""
     if engine in ("tdt", "parakeet-tdt"):
         from .tdt_asr import AudioTranscriber
 
-        return AudioTranscriber(device=device)
+        return AudioTranscriber(device=device, language=language)
     if engine in ("ctc", "parakeet-ctc"):
         from .ctc_asr import AudioTranscriber
 

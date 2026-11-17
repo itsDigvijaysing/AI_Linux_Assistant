@@ -28,6 +28,19 @@ def starts_yes(text: str) -> bool:
     return w in YES or any(w.startswith(y + " ") for y in YES)
 
 
+def says_no(text: str) -> bool:
+    """A no, also after a soft start: "Okay, no" once counted as a yes (2026-11-08)."""
+    w = words(text)
+    if starts_no(w):
+        return True
+    head = next((y for y in sorted(YES, key=len, reverse=True) if w.startswith(y + " ")), None)
+    return head is not None and starts_no(w[len(head):])
+
+
+def says_yes(text: str) -> bool:
+    return starts_yes(text) and not says_no(text)
+
+
 def gives_up(text: str) -> bool:
     """The whole reply is a no ("nah, never mind", "not now"), so "Cancel my Netflix" is not."""
     w = words(text)

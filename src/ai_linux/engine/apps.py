@@ -6,6 +6,7 @@ import configparser
 import difflib
 import os
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -51,6 +52,16 @@ def exe_name(argv: list[str]) -> str:
     return ""
 
 
+def _program_gone(entry) -> bool:
+    """The launcher's program isn't there: Brave's web apps stayed after Brave was removed, and "open WhatsApp"
+    launched one, said "Opening" and nothing came (2026-11-13)."""
+    prog = (entry.get("TryExec") or "").strip() or next(iter((entry.get("Exec") or "").split()), "")
+    prog = prog.strip('"')
+    if not prog or "=" in prog:
+        return False
+    return not os.path.exists(prog) if prog.startswith("/") else shutil.which(prog) is None
+
+
 _CACHE: dict = {"at": 0.0, "apps": []}
 _CACHE_LOCK = threading.Lock()
 
@@ -82,6 +93,8 @@ def installed() -> list[App]:
                 continue
             if e.get("Type") != "Application" or e.get("NoDisplay") == "true" or e.get("Hidden") == "true":
                 seen[app_id] = None  # type: ignore[assignment]  # a hidden user entry masks the system one
+                continue
+            if _program_gone(e):
                 continue
             only = [x for x in e.get("OnlyShowIn", "").split(";") if x]
             if only and not set(only) & set(desktop):
@@ -150,6 +163,57 @@ def summary(apps: list[App]) -> str:
     return f"You have {len(apps)} apps" + (": " + ", ".join(parts) if parts else "") + "."
 
 
+_TASK_STOP = {"which", "what", "app", "apps", "application", "applications", "program", "programs", "software",
+              "can", "could", "do", "does", "i", "we", "you", "have", "has", "for", "to", "a", "an", "the", "my", "use",
+              "is", "are", "there", "any", "some", "installed", "with", "it", "on", "this", "that", "computer",
+              "laptop", "me", "show", "tell", "list", "all", "of", "in", "should", "would", "open", "and", "or",
+              "please", "got", "here", "take", "make", "good", "best", "used", "using", "want", "need", "like", "kind", "tool", "tools"}
+# What well-known apps are for, where their own .desktop text doesn't say ("DaVinci Resolve" never says video).
+_KNOWN_FOR = {"resolve": "video editor edit videos film movie", "kdenlive": "video editor edit videos",
+              "shotcut": "video editor edit videos", "openshot": "video editor edit videos",
+              "obs": "record screen recording stream video", "vlc": "play watch videos music movies",
+              "gimp": "edit photos images pictures", "inkscape": "draw vector graphics logo",
+              "krita": "draw paint pictures", "audacity": "edit record audio sound", "blender": "3d model animation",
+              "code": "write edit code programming", "vscode": "write edit code programming",
+              "libreoffice": "write documents spreadsheets presentations office", "onlyoffice": "write documents "
+              "spreadsheets presentations office", "chrome": "browse web internet browser",
+              "brave": "browse web internet browser", "firefox": "browse web internet browser",
+              "nautilus": "browse files folders file manager", "papers": "read pdf documents",
+              "evince": "read pdf documents", "texteditor": "write notes text", "rhythmbox": "play music songs",
+              "ptyxis": "terminal command line shell", "calculator": "calculate math"}
+_CAMEL = re.compile(r"(?<=[a-z])(?=[A-Z])")
+
+
+def _stem(word: str) -> str:
+    """edit, editing, editor and edits compare equal; so do video and videos."""
+    for end in ("ing", "ors", "ers", "or", "er", "es", "s", "e"):
+        if word.endswith(end) and len(word) - len(end) >= 3:
+            return word[:-len(end)]
+    return word
+
+
+def task_words(query: str) -> list[str]:
+    """What a request like "which app can edit videos" is about: ["edit", "video"]."""
+    return list(dict.fromkeys(_stem(w) for w in _norm(query).split() if w not in _TASK_STOP and len(w) > 1))
+
+
+def for_task(query: str, apps: list[App], n: int = 4) -> list[App]:
+    """Installed apps whose own description fits every word of the task, best first."""
+    words = task_words(query)
+    if not words:
+        return []
+    scored = []
+    for a in apps:
+        cats = " ".join(_CAMEL.sub(" ", c) for c in a.categories)
+        ident = _norm(a.id.split(".")[-1] + " " + a.name).replace(" ", "")
+        known = " ".join(v for k, v in _KNOWN_FOR.items() if k in ident) if not a.pwa else ""
+        hay = [_stem(w) for w in _norm(" ".join((a.name, a.comment, " ".join(a.keywords), cats, known))).split()]
+        if all(any(h.startswith(w) or w.startswith(h) and len(h) >= 4 for h in hay) for w in words):
+            name = [_stem(w) for w in _norm(a.name + " " + a.comment).split()]
+            scored.append((-sum(w in name for w in words), a.name.lower(), a))
+    return [a for _, _, a in sorted(scored)[:n]]
+
+
 def on_bus(app_id: str) -> bool:
     """Is a running app holding its D-Bus name (a GApplication that can be raised or asked to quit)?"""
     try:
@@ -159,6 +223,57 @@ def on_bus(app_id: str) -> bool:
     except (OSError, subprocess.TimeoutExpired):
         return False
     return r.returncode == 0 and "true" in r.stdout
+
+
+def _scope_dir() -> Path:
+    uid = os.getuid()
+    return Path(f"/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/app.slice")
+
+
+_BIN_DIRS = ("/usr/bin", "/bin", "/usr/sbin", "/sbin", "/usr/local/bin", "/snap/bin")
+
+
+def pids(app: App) -> list[int]:
+    """The processes to ask when the app should quit; [] when it isn't running or has none of its own.
+
+    A program's name is not enough: Chrome starts through a script and runs as "chrome", so "close Chrome" said it
+    wasn't open (2026-11-13). First the scope GNOME started the app in (named after its desktop id, ending in the
+    main process), then the program's name, then programs living beside a start script.
+    """
+    if app.pwa or app.exe == "flatpak":
+        return []
+    found = []
+    try:
+        for d in _scope_dir().iterdir():
+            m = re.fullmatch(r"app-gnome-(.+)-(\d+)\.scope", d.name)
+            if m and m.group(1).replace("\\x2d", "-") == app.id and os.path.exists(f"/proc/{m.group(2)}"):
+                found.append(int(m.group(2)))
+    except OSError:
+        pass
+    if found or not app.exe:
+        return found
+    try:
+        out = subprocess.run(["pgrep", "-x", "-u", str(os.getuid()), app.exe[:15]], capture_output=True, text=True,
+                             timeout=2).stdout.split()
+        if out:
+            return [int(p) for p in out]
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        pass
+    start = os.path.realpath(shutil.which(app.exe) or "")
+    home = os.path.dirname(start)
+    if not start or home in _BIN_DIRS or home == os.path.expanduser("~/.local/bin"):
+        return []
+    mine, parents = {}, {}
+    for proc in Path("/proc").iterdir():
+        if not proc.name.isdigit():
+            continue
+        try:
+            if proc.stat().st_uid == os.getuid() and os.path.dirname(os.readlink(proc / "exe")) == home:
+                mine[int(proc.name)] = True
+                parents[int(proc.name)] = int((proc / "stat").read_text().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            continue
+    return sorted(p for p in mine if parents.get(p) not in mine)  # the top ones: their children follow them
 
 
 def running(exe: str) -> bool:

@@ -29,6 +29,7 @@ DEFAULTS: dict[str, object] = {
     "start_ping": True,
     "stt_engine": "parakeet-tdt",  # parakeet-tdt | parakeet-ctc
     "stt_device": "intel-gpu",  # intel-gpu (TDT's encoder via OpenVINO, falls back to cpu) | cpu
+    "stt_language": "en",  # en: Parakeet TDT writes English letters only | any: all 25 languages it knows
     "live_text": True,  # your words in the pill and the window while you speak, and the reply in the pill
     "addressed_check": False,  # always-listening: drop speech the small model judges isn't for the assistant
     "mic_device": "",  # empty = system default
@@ -62,6 +63,7 @@ DEFAULTS: dict[str, object] = {
     "confirm_shell": True,
     "spoken_confirm": True,  # a pending confirmation can also be answered by saying yes or no
     "log_heard": True,  # engine.log keeps the words heard; off: only their length and what was done with them
+    "keep_recordings": False,  # each thing said is kept as a sound file (the newest 300), to replay a mishearing
     # desktop
     "show_pill": True,
     "pill_always": False,
@@ -81,6 +83,7 @@ CHOICES: dict[str, tuple] = {
     "listen_mode": ("wake", "hotkey", "always", "off"),
     "stt_engine": ("parakeet-tdt", "parakeet-ctc"),
     "stt_device": ("intel-gpu", "cpu"),
+    "stt_language": ("en", "any"),
     "big_model_policy": ("on_demand", "instant"),
     "speed": tuple(i for i, _, _ in SPEEDS),
     "profile": ("auto", "battery", "charger"),
