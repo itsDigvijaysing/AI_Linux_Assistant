@@ -25,7 +25,7 @@ gi.require_version("Adw", "1")
 gi.require_version("Graphene", "1.0")
 gi.require_version("Gsk", "4.0")
 gi.require_version("Pango", "1.0")
-from gi.repository import Adw, Gdk, GLib, Graphene, Gsk, Gtk, Pango  # noqa: E402
+from gi.repository import Adw, Gdk, Gio, GLib, Graphene, Gsk, Gtk, Pango  # noqa: E402
 
 from ai_linux.schema import is_big  # noqa: E402
 from ai_linux.state import ACTIVE_STATES, AssistantState  # noqa: E402
@@ -45,6 +45,21 @@ _SCALE_FROM = 0.86
 _WIN_W = CANVAS_W + 2 * MARGIN
 _WIN_H = CANVAS_H + GAP + SIZES["active"][1] + 2 * MARGIN
 _CW_OVERRIDE_REDIRECT = 1 << 9
+_DOCK = "org.gnome.shell.extensions.dash-to-dock"  # Ubuntu Dock's settings
+_DOCK_PADDING = 40  # around a bottom dock's icon: 10 + 6 above, 6 + 14 below, 4 under the background
+
+
+def dock_room(dock, reaches_bottom: bool) -> int:
+    """Height of a bottom dock that hides itself: it reserves no work area, so the pill sat on it (2026-11-18)."""
+    if dock is None or not reaches_bottom or dock.get_string("dock-position") != "BOTTOM" \
+            or dock.get_boolean("dock-fixed"):
+        return 0
+    return dock.get_int("dash-max-icon-size") + _DOCK_PADDING
+
+
+def _dock_settings():
+    source = Gio.SettingsSchemaSource.get_default()
+    return Gio.Settings.new(_DOCK) if source is not None and source.lookup(_DOCK, True) is not None else None
 
 
 class _XSetWindowAttributes(ctypes.Structure):
@@ -452,6 +467,7 @@ class Pill:
         self._linger_id = 0
         self._anim: Adw.TimedAnimation | None = None
         self._handlers: list[tuple[object, int]] = []
+        self._dock = None
         self._closed = False
         try:
             if self._open_x11() or self._open_layer_shell():
@@ -480,6 +496,9 @@ class Pill:
             (style, style.connect("notify::dark", lambda *_: self._on_dark(style))),
         ]
         self._on_dark(style)
+        self._dock = _dock_settings()
+        if self._dock is not None:
+            self._handlers.append((self._dock, self._dock.connect("changed", lambda *_: self._place())))
         monitors = self._display.get_monitors()
         self._handlers.append((monitors, monitors.connect("items-changed", lambda *_: self._place())))
         self._update()
@@ -606,7 +625,7 @@ class Pill:
         mon = self._monitor()
         if mon is None:
             return
-        area = mon.get_geometry()
+        area = full = mon.get_geometry()
         workarea = getattr(mon, "get_workarea", None)
         if workarea is not None:
             with warnings.catch_warnings():
@@ -617,7 +636,8 @@ class Pill:
         if self.settings.get("pill_position") == "top":
             y = area.y + EDGE_GAP - MARGIN
         else:
-            y = area.y + area.height - EDGE_GAP - _WIN_H + MARGIN
+            dock = dock_room(self._dock, area.y + area.height >= full.y + full.height)
+            y = area.y + area.height - max(EDGE_GAP, dock + EDGE_GAP // 3) - _WIN_H + MARGIN
         self._xlib.move(self._xid, x * scale, y * scale)
 
     def _place_layer(self) -> None:

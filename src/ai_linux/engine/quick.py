@@ -46,9 +46,12 @@ _CHAT = [(re.compile(rf"(?i)^{_HI}(?:{pat})[.!?]*$"), replies) for pat, replies 
 )]
 _THANKS = re.compile(r"(?i)^(?:thanks|thank you|thanks a lot|thank you so much|cheers|great,? thanks|"
                      r"perfect,? thanks)[.!]*$")
-_HELP = re.compile(r"(?i)^(?:help|help me|what can you do|what else can you do|what do you do|what are you able to do|"
-                   r"what can i ask you|what can i say|what are your (?:features|skills|abilities)|"
-                   r"what things can you do|how can you help(?: me)?)[.!?]*$")
+# "What can you do for me?" woke the big model (2026-11-18)
+_HELP = re.compile(r"(?i)^(?:(?:so|okay|ok|and|hey|hi|well|then)[, ]+)*(?:help|help me|"
+                   r"what (?:all |else |exactly )?(?:can|could) you do|tell me what you can do|what do you do|"
+                   r"what are you able to do|what can i ask you|what can i say|what are your (?:features|skills|abilities)|"
+                   r"what (?:are the )?things (?:can you|you can) do|what can you help (?:me )?with|how can you help(?: me)?)"
+                   r"(?: for me| for us| to help me)?(?: here| today| now)?[.!?]*$")
 _YOUTUBE = re.compile(r"(?i)^(?:please )?(?:(?:can|could) you (?:please )?)?(?:(?:open|go to|launch) youtube "
                       r"(?:and |then )?)?(play|search(?: for)?|find|put on|show me)\s+(.+?)"
                       r"(?:\s+(?:on|in|from|using)\s+youtube)?[.!?]*$")

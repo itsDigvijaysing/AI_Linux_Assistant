@@ -133,7 +133,11 @@ class RunTests(unittest.TestCase):
         self.assertEqual(e.executor.calls, [])
 
     def test_shell_needs_confirmation_and_denylist(self):
-        self.assertFalse(T.run_command({"command": "uname -r"}, env(confirm=lambda r: False)).ok)
+        no = T.run_command({"command": "uname -r"}, env(confirm=lambda r: False))
+        self.assertFalse(no.ok)
+        self.assertEqual(no.say, "Okay, I won't.")  # "I'm not allowed" after the user's own no (2026-11-18)
+        gated_argv = T._result({"error": "denied: actions are off", "denied": True}, "Done.", "Failed.")
+        self.assertEqual(gated_argv.say, "I'm not allowed to do that right now.")
         r = T.run_command({"command": "uname -r"}, env(confirm=lambda r: True))
         self.assertTrue(r.ok and "6.12.0" in r.output)
         self.assertEqual((r.say, r.summarise), ("It says: 6.12.0", False))  # a short answer is read out as it is
@@ -184,6 +188,43 @@ class BrainTests(unittest.TestCase):
                 return {k: probs.get(k, 0.0) for k in options}
         b._small, b._small_key = FakeJiwo(), (values["small_model"], values["small_device"])
         return b, said, cues
+
+    def test_a_stop_before_a_new_request_was_only_the_interruption(self):
+        # jiwo read "Stop. Make it funny instead." as go to sleep (0.56), asked, and the story was dropped (2026-11-18)
+        b, said, cues = self.make({"go_to_sleep": 0.6, "none": 0.3})
+        with mock.patch.object(b, "_converse") as chat:
+            for text in ("Stop. Make it funny instead.", "Stop, make it funny instead.", "Can you stop? Make it shorter.",
+                         "Wait, make it about a cat instead.", "Okay, stop. Tell me a joke instead."):
+                turn = b.handle(text, "voice", threading.Event())
+                self.assertEqual(turn["tools"], [], text)
+        # the router skipped the stop; the model still got every word (qwen: 6 in 6 funny with "Stop," kept)
+        self.assertEqual([c.args[0] for c in chat.call_args_list],
+                         ["Stop. Make it funny instead.", "Stop, make it funny instead.", "Can you stop? Make it shorter.",
+                          "Wait, make it about a cat instead.", "Okay, stop. Tell me a joke instead."])
+        self.assertEqual(said, [])
+
+    def test_a_story_is_written_without_the_users_name(self):
+        # the phoenix in a story was called Digvijay, the user's name (2026-11-18)
+        b, said, cues = self.make({"none": 0.9}, user_name="Digvijaysing")
+        prompts = []
+        b.history = [{"role": "user", "content": "What can you do?"},  # an earlier reply named them
+                     {"role": "assistant", "content": "I can open apps for you, Digvijaysing."}]
+        with mock.patch.object(b, "_stream", side_effect=lambda msgs, *a, **k: prompts.append(str(msgs)) or []):
+            for text in ("Tell me a short story about a phoenix that learns to code.", "Write a poem about rain.",
+                         "Make it funny instead.", "How is your day going?"):
+                b.handle(text, "voice", threading.Event())
+                b.history += [{"role": "user", "content": text}, {"role": "assistant", "content": "Once upon a time."}]
+        self.assertNotIn("Digvijaysing", prompts[0])  # 3 in 48 stories still named the phoenix from the history
+        self.assertNotIn("Digvijaysing", prompts[1])
+        self.assertIn("for you.", prompts[1])
+        self.assertNotIn("Digvijaysing", prompts[2])  # a follow-up to the poem
+        self.assertIn("Digvijaysing", prompts[3])
+
+    def test_stop_with_its_own_object_is_still_a_command(self):
+        b, said, cues = self.make({"none": 0.9})
+        with mock.patch.object(b, "route", side_effect=AssertionError("routed")):
+            self.assertEqual(b.handle("Stop the music.", "voice", threading.Event())["tools"][0]["name"], "control_media")
+            self.assertEqual(b.handle("Stop.", "voice", threading.Event())["tools"][0]["name"], "go_to_sleep")
 
     def test_missing_big_model_says_so(self):
         b, said, _ = self.make({"none": 0.99})
@@ -242,6 +283,16 @@ class BrainTests(unittest.TestCase):
                 self.assertEqual((turn["route"], turn["tools"]), ("rule", []), text)
         self.assertTrue(said[1].startswith("Good morning"))
         self.assertIn("open apps", said[3])
+
+    def test_help_said_in_other_words_answers_without_a_model(self):
+        from ai_linux.engine.quick import HELP, quick
+        # "What can you do for me?" woke the big model for ~28 s (2026-11-14 and 2026-11-18)
+        for text in ("What can you do for me?", "So what can you do?", "what all can you do", "what else can you do for me",
+                     "tell me what you can do", "what can you help me with?", "how can you help me today?",
+                     "what are the things you can do", "Okay, what can you do?"):
+            self.assertEqual(quick(text).say, HELP, text)
+        for text in ("what can you do about my slow wifi", "what can you do with a pdf", "tell me what you can do with python"):
+            self.assertIsNone(quick(text), text)
 
     def test_small_talk_answers_without_a_model(self):
         b, said, cues = self.make({}, wake_word="nova")
@@ -529,6 +580,19 @@ class BrainTests(unittest.TestCase):
         self.assertNotIn("Dee", seen[0])
         self.assertIn("Dee", seen[1])  # a reply may be signed with their name
         self.assertNotIn("Pune", seen[1])
+
+    def test_a_screen_answer_is_plain_spoken_words(self):
+        # "To fix it, run `git init` right where you are." (2026-11-19): backticks in the pill and the voice
+        b = self._knows_dee()
+        seen = []
+
+        def chat(base, model, msgs, **kw):
+            seen.append(msgs[0]["content"])
+            return iter([("text", "You are not root. Run `sudo apt install htop` instead."), ("done", {})])
+        with mock.patch.object(b, "_screenshot", return_value="png"), \
+                mock.patch.object(brain_mod.llm, "chat", side_effect=chat):
+            self.assertEqual(b.vision("what does this error mean"), "You are not root. Run sudo apt install htop instead.")
+        self.assertIn("no markdown", seen[0])
 
     def test_big_model_status_waking_then_working(self):
         b, said, cues = self.make({"none": 0.99})
@@ -1396,6 +1460,26 @@ class DictationEngineTests(unittest.TestCase):
         e.brain.polish.assert_called_once()
         self.assertEqual(e.brain.polish.call_args.args[0], "I has went to the shop and buyed milk. It were cold.")
         self.assertEqual(paste.call_args.args[1], "I went to the shop and bought milk. It was cold. ")
+
+    def test_stop_said_alone_while_dictating_ends_it(self):
+        # "Exit.", "Exit.", "Stop." were typed as text and dictation ran on for 5 minutes (2026-11-13 09:19)
+        for stop in ("Stop.", "Exit.", "Okay, stop.", "Stop it.", "Phoenix, stop.", "Stop, dictating."):
+            e, events = self.make()
+            with mock.patch("ai_linux.engine.tools.paste_text", return_value=T.Result(True, "")) as paste:
+                self.say(e, "Phoenix, type what I say.")
+                self.say(e, "The bus leaves at nine.")
+                self.say(e, stop)
+            self.assertFalse(e.dictating, stop)
+            self.assertEqual(paste.call_args.args[1], "The bus leaves at nine. ", stop)
+            e.brain.handle.assert_not_called()
+
+    def test_stop_inside_a_dictated_sentence_is_text(self):
+        e, events = self.make()
+        with mock.patch("ai_linux.engine.tools.paste_text", return_value=T.Result(True, "")) as paste:
+            self.say(e, "Phoenix, type what I say.")
+            self.say(e, "Stop the car at the gate.")
+            self.say(e, "Stop dictating.")
+        self.assertEqual(paste.call_args.args[1], "Stop the car at the gate. ")
 
     def test_type_what_i_say_types_it_as_said(self):
         e, events = self.make()

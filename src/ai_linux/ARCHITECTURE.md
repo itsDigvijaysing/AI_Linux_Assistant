@@ -438,6 +438,52 @@ it", Todoist's list for today, "go to sleep" as an interruption.
 - Seen, not fixed: 5 short recordings about a second after a reply ended (1 to 4 voiced frames, dropped or heard
   as nothing): likely the end of our own sound through the louder copy.
 
+## After the demo rehearsal of 18 Nov (2026-11-19; lab-tested, real models where noted)
+- **Help in other words** (`quick._HELP`): "What can you do for me?" woke the big model (~28 s); "so / okay" before
+  it, "for me / for us / here / today" after it, "what all / else can you do", "what can you help me with" now get
+  the help text. "What can you do about my slow wifi" still goes to the models.
+- **A story named after the user** (`Brain._converse`, `_CREATIVE`): the prompt's "never name a character after the
+  user" didn't hold (qwen3.5:4b named the phoenix after them 3 in 48 times even with the name kept out of the
+  prompt, from an earlier reply in the history). A story, poem, joke, song, riddle or script, and the next request
+  after one, now get no name in the prompt and the name taken out of the last turns. 0 in 48 after.
+- **"Stop. Make it funny instead."** (`brain._INTERRUPT`, SYSTEM): jiwo read it as go to sleep (0.56), so it
+  asked "Did you mean...?" and the story was dropped. A leading "stop / wait / hold on" is skipped for the
+  rules and routers only; the big model gets every word (qwen3.5:4b made it funny 6 in 6 with "Stop," kept).
+  The real weak spot was the prompt: a short follow-up ("make it about a dragon") was taken as misheard or
+  refused 4 in 18; one SYSTEM line (a follow-up asking for a change is about the last answer) made it 18 in 18,
+  with Paris, a new joke and "Set it to" unchanged.
+- **Dictation self-correction** (`dictation.pick`, POLISH prompt): "on Friday, actually on Tuesday" kept both.
+  The prompt now names a plain "actually" before a different day, number or name as a correction (emphasis
+  "actually" is not), with two more examples; `pick` let the right rewrite through only when it was over half the
+  length, so a short rewrite of the said words in the said order may now be down to 0.3. Real model, 16 recorded
+  cases: 15 right (was 13). Left: a sentence restarted twice ("after the meeting... actually inside the meeting...
+  actually in the meeting") keeps the first start; three prompt variants didn't move it.
+- **A bare "Stop." or "Exit." while dictating** (`dictation.bare_stop`, `service._dictate`): typed as text, and
+  dictation ran 5 minutes to its timeout (13 Nov). An utterance of only stop or exit (with the name, "okay", "it",
+  "please") ends it; "Stop, dictating." and "exit dictation" do too. "Stop the car at the gate." is still text.
+- **Web search in other words** (`tools._OPEN_TO_SEARCH`, `_p_search`, `intents.match`): "Open the web and search
+  for..." reached the big model ("Did you mean Google?"); "search on the browser for X" searched for "on the browser
+  for X"; "Search the web." searched for "the web". Open/go to/use the browser (web, internet, Chrome, Firefox) and
+  search, on/in the browser, online, and "the internet" are now one search; with nothing to search it asks "What
+  should I search for?" and the next sentence is the search.
+- **Todoist "regarding"** (`tools._td_words`): "Add a task to today regarding uploading..." became "regarding
+  uploading..." (Todoist takes the day out itself). "regarding, concerning, related to, with regard to" go like
+  "about"; a day before them moves to the end ("uploading the GitHub projects today").
+- **Your no** (`tools._result`): declining "Run this?" said "I'm not allowed to do that right now", as if blocked.
+  It now says "Okay, I won't."; a gate that is off still says "not allowed".
+- **Screen answers** (`Brain.vision`, `SCREEN`): commands came back in backticks (2 in 3), and "are you root"
+  was the only error that worked. The prompt now says to read the whole error first, explain why, and use the
+  real names on screen instead of placeholders. 10 runs each on real errors: `pip install requests` (PEP 668)
+  right 10 (was 7), `apt install htop` with the exact command 9 (was 3), `npm start` with no package.json 4
+  either way (qwen mixes up the file and the folder). Backticks are still removed before speaking.
+- **Pill above the dock** (`ui/pill.dock_room`): Ubuntu Dock set to hide reserves no work area, so the pill sat 24
+  px from the screen edge, on the dock. A bottom dock that isn't fixed (`dash-to-dock` settings) now gets its
+  height (icon size + 40 px, from its stylesheet) plus 8 px; a fixed dock already leaves its work area. Not seen
+  live yet.
+- **The cut "f"** (`css/pill-safety.css`): Ubuntu Sans and Ubuntu draw f's curved top as a stub at 14 px (a
+  plain GTK label too, hinted or not); the caption now uses Noto Sans (full f), falling back to sans-serif.
+- Not a bug: "GNOME" heard as "Genome" is the speech model (Parakeet greedy decoding has no word list to bias).
+
 ## Open work (2026-11-03)
 - Routing: the Brain was run end to end on 55 of the user's real requests on 2026-11-03 (`bench/README.md`, last
   section); the 528-request set hasn't been re-run on today's tool menu. A changed default mic needs nothing: check

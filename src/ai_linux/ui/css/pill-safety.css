@@ -44,7 +44,9 @@ window.ail-pill-window.background {
     0 8px 22px -4px rgba(0, 0, 0, 0.50);
 }
 
+/* Ubuntu Sans draws a stub "f" at 14 px (2026-11-19) */
 .ail-pill-caption {
+  font-family: "Noto Sans", sans-serif;
   font-size: 14px;
 }
 

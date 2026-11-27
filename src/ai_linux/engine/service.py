@@ -927,6 +927,8 @@ class Engine:
             self.dictating = begin[0]
         wake = str(self.s.get("wake_word") or "")
         rest, stop = dictation.split_stop(begin[1] if begin is not None else text, wake)
+        if begin is None and not stop and dictation.bare_stop(text, wake):
+            rest, stop = "", True
         if rest.strip() and not is_name(rest, wake):
             self._dictated.append(rest.strip())
         if stop:

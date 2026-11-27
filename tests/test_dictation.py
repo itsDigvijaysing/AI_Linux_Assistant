@@ -58,6 +58,14 @@ class PhraseTests(unittest.TestCase):
         for text in ("stop", "Done.", "that's all", "stop the music when it ends", "I'm done with the report", "hi"):
             self.assertFalse(D.split_stop(text)[1], text)  # "done" or "that's all" can be part of the text
 
+    def test_a_bare_stop_or_exit_ends_a_dictation_that_is_on(self):
+        for text in ("Stop.", "Exit.", "Okay, stop.", "stop it", "Stop now please.", "Phoenix, stop.", "Stop, Phoenix."):
+            self.assertTrue(D.bare_stop(text, "phoenix"), text)
+        for text in ("Stop the car.", "stop by the shop", "Done.", "that's all", "Exit through the back door.", "stops"):
+            self.assertFalse(D.bare_stop(text, "phoenix"), text)
+        for text in ("Stop, dictating.", "Exit dictation.", "exit dictating"):
+            self.assertEqual(D.split_stop(text), ("", True), text)
+
     def test_stop_at_the_end_of_a_sentence(self):
         self.assertEqual(D.split_stop("That is the plan. Stop dictating."), ("That is the plan.", True))
         self.assertEqual(D.split_stop("that is the plan, Phoenix, stop dictating", "phoenix"),
@@ -96,6 +104,19 @@ class PickTests(unittest.TestCase):
                          "Thanks for the update.")  # it added things
         self.assertEqual(D.pick("Please send the report today.", ""), "Please send the report today.")
         self.assertEqual(D.pick("See you soon.", "<think>x</think>See you soon!"), "See you soon!")
+
+    def test_a_self_correction_may_halve_a_short_text(self):
+        # "Friday, actually Tuesday" (2026-11-18): the right rewrite was thrown away for being short, both days typed
+        said = "So the meeting is on friday, actually it was on tuesday"
+        self.assertEqual(D.pick(said, "The meeting is on Tuesday."), "The meeting is on Tuesday.")
+
+    def test_a_short_rewrite_with_words_not_said_in_that_order_is_an_answer(self):
+        said = "Is the shop open today or is it closed for the holiday"
+        self.assertEqual(D.pick(said, "It is closed."), said)
+        said = "please write the report for monday and send it to the whole team before noon"
+        self.assertEqual(D.pick(said, "Done, I sent it."), said)
+        self.assertEqual(D.pick("I think yes we should go to the meeting on monday at ten", "Yes."),
+                         "I think yes we should go to the meeting on monday at ten")  # far too short to be a fix
 
     def test_a_question_inside_the_text_stays_a_question(self):
         said = "Is the shop open? I need milk and some bread."

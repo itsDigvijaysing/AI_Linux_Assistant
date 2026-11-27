@@ -116,6 +116,18 @@ class ParseTests(unittest.TestCase):
                          {"action": "add", "text": "call all my friends"})
         self.assertEqual(self.p("Create a task, uh to call my friend."), {"action": "add", "text": "call my friend"})
 
+    def test_regarding_and_about_are_not_the_task(self):
+        # "Added regarding uploading the GitHub projects, due 18 Nov." (2026-11-18): Todoist took "today" out
+        for text, want in (("Add a task to today regarding uploading the GitHub projects.",
+                            "uploading the GitHub projects today"),
+                           ("Add a task regarding the electricity bill.", "the electricity bill"),
+                           ("Add a task concerning the visa forms for Friday", "the visa forms for Friday"),
+                           ("Add a task related to the GitHub cleanup", "the GitHub cleanup"),
+                           ("Add a task to Todoist regarding the demo video", "the demo video"),
+                           ("Add a task for tomorrow to call the bank", "call the bank tomorrow"),
+                           ("Add a task to call mom about the trip", "call mom about the trip")):
+            self.assertEqual(self.p(text), {"action": "add", "text": want}, text)
+
     def test_a_task_without_its_words_is_asked_for(self):
         for text in ("Can you create a new task for me?", "Create a task?",
                      "Can you do one thing, can you create a new task?",

@@ -153,6 +153,9 @@ def _match(c: str, text: str, env: T.Env, last_app: str) -> tuple[str, dict] | s
         return "take_screenshot", {}
     if _TIME.match(c):
         return "get_time", {}
+    if T._OPEN_TO_SEARCH.match(c):  # "open the browser and search for ...": the search is the request
+        args = T._p_search(c, env)
+        return ("search_web", args) if args else None
     m = _SWITCH.match(c)
     if m:
         app = _app(m.group(1), env)

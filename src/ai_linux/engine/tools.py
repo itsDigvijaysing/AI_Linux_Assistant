@@ -113,6 +113,8 @@ class Tool:
 # shared helpers
 
 def _result(r: dict, say: str, fail: str) -> Result:
+    if r.get("denied") and r.get("error") == "denied: action was not confirmed":  # their own no, not a block
+        return Result(False, "Okay, I won't.", r["error"])
     if r.get("refused") or r.get("denied"):
         return Result(False, "I'm not allowed to do that right now." if r.get("denied") else
                       "I won't do that, it could damage your system.", r.get("error", ""))
@@ -521,16 +523,27 @@ SITES = {"web": "https://duckduckgo.com/?q=", "google": "https://www.google.com/
 _SITE_RE = "youtube|google maps|maps|github|wikipedia|google|the web|web"
 
 
+_SEARCH_VERB = r"(?:search|look up|google|look for|find|show me)"
+_BROWSER = r"(?:the\s+|my\s+|a\s+)?(?:web\s+)?(?:browser|web|internet|chrome|google chrome|firefox|brave)"
+# "Open the web and search for ..." reached the big model, "search on the browser for" searched those words (2026-11-18)
+_OPEN_TO_SEARCH = re.compile(rf"(?i)^(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?"
+                             rf"(?:open|launch|start|use|go\s+to|go\s+on)\s+(?:up\s+)?{_BROWSER}[\s,]+(?:and\s+)?"
+                             rf"(?:then\s+)?(?:please\s+)?(?={_SEARCH_VERB}\b)")
+
+
 def _p_search(text: str, env: Env) -> dict | None:
-    t = text.strip().rstrip(".!?")
+    t = _OPEN_TO_SEARCH.sub("", text.strip()).strip().rstrip(".!?")
+    t = re.sub(r"(?i)[\s,]+(?:yeah|please)$", "", t)
     low = t.lower()
+    t = re.sub(rf"(?i)\s+(?:(?:on|in|using|through)\s+{_BROWSER}|online)$", "", t)
     site = "web"
     m = re.search(rf"(?i)\b(?:on|in|at|using)\s+(?:the\s+)?({_SITE_RE})\s*$", t)
     if m:
         site = m.group(1).lower()
         t = t[:m.start()].strip()
-    q = re.sub(r"(?i)^(?:please\s+)?(?:can you\s+)?(?:search|look up|google|look for|find|show me)\s+"
-               r"(?:the web\s+|online\s+)?(?:for\s+)?", "", t)
+    q = re.sub(rf"(?i)^(?:please\s+)?(?:can you\s+)?{_SEARCH_VERB}\b[\s,]*"
+               rf"(?:(?:(?:on|in|using)\s+{_BROWSER}|the\s+(?:web|internet|browser)|online)\b[\s,]*)?(?:for\b[\s,]*)?",
+               "", t)
     m2 = re.match(rf"(?i)^({_SITE_RE})\s+(?:for\s+)?", q)
     if m2 and site == "web":
         site = m2.group(1).lower()
@@ -538,14 +551,30 @@ def _p_search(text: str, env: Env) -> dict | None:
     if q == t and not low.startswith(("search", "google", "look up", "look for", "find", "show me")):
         return None
     site = {"the web": "web", "google maps": "maps"}.get(site, site)
-    return {"query": q.strip(), "site": site} if q.strip() else None
+    return {"query": q.strip(" ,"), "site": site}  # no query: run_search asks for one
+
+
+def _search_answer(text: str, site: str) -> dict | str | None:
+    """Reply to "What should I search for?": the search, a closing reply for a no, or None (yes, thanks, a question)."""
+    said = " ".join(str(text or "").split())
+    if not said or said.endswith("?"):
+        return None
+    if answers.gives_up(said):
+        return "Okay, no search."
+    q = _ANSWER_LEAD.sub("", said).strip(" ,.;:!\"'")
+    if re.match(rf"(?i){_SEARCH_VERB}\b", q):
+        args = _p_search(q, None)
+        q = args["query"] if args else q
+    if not q or answers.words(q) in _NOT_AN_ANSWER or answers.words(q) in answers.YES:
+        return None
+    return {"query": q, "site": site}
 
 
 def run_search(a: dict, env: Env) -> Result:
     q = str(a.get("query") or "").strip()
-    if not q:
-        return Result(False, "What should I search for?")
     site = str(a.get("site") or "web").lower()
+    if not q:
+        return Result(True, "What should I search for?", followup=lambda said: _search_answer(said, site))
     if site == "youtube" and a.get("play") and env.setting("web_access"):
         try:
             video = web.first_video(q)
@@ -1210,8 +1239,13 @@ _TD_NOT = re.compile(r"(?i)\b(?:don'?t|do not|never|not|no need to|how|why)\b"
 _TD_WHY_NOT = re.compile(r"(?i)\bwhy\s+(?:don'?t|do\s+not)\s+(?:you|we)\b|\bwhy\s+not\b")  # a polite ask
 _TD_POLITE = re.compile(r"(?i)^(?:[,:;-]\s*|(?:for\s+(?:me|us)|please|right now|now|quickly)\b[,\s]*)+")
 _TD_POLITE_END = re.compile(r"(?i)[,\s]*\b(?:for\s+(?:me|us)|please|right now|now|thanks|thank you)\W*$")
-_TD_LEAD = re.compile(r"(?i)^(?:to|called|named|saying|that says|which says|about|for"
-                      r"|that(?:\s+(?:i|we)\s+(?:need|have|must|should|want|got)(?:\s+to)?)?)\s+")
+_TD_LEAD_WORDS = (r"(?:to|called|named|saying|that says|which says|about|for|regarding|concerning|"
+                  r"(?:related|relating) to|(?:in|with) regards? to|on the topic of"
+                  r"|that(?:\s+(?:i|we)\s+(?:need|have|must|should|want|got)(?:\s+to)?)?)")
+_TD_LEAD = re.compile(rf"(?i)^{_TD_LEAD_WORDS}\s+")
+# "today regarding X": Todoist takes the day out and "regarding X" was the task (2026-11-18); the day goes last
+_TD_DAY_LEAD = re.compile(rf"(?i)^((?:for\s+|on\s+)?(?:today|tonight|tomorrow|(?:this|next)\s+\w+|"
+                          rf"(?:mon|tues|wednes|thurs|fri|satur|sun)day))[\s,]+{_TD_LEAD_WORDS}\s+(.+)$")
 _TD_PRONOUN = re.compile(r"(?i)(?:it|that|this|them|these|those|something|one)")
 _TD_ASKS = re.compile(r"(?i)\b(?:what|what's|whats|which|show|list|read|any|tell me|do i have|are there|how many)\b")
 _TD_ITEMS = re.compile(r"(?i)\b(?:todoist|to[- ]?do(?:\s+list)?|tasks?)\b")
@@ -1222,6 +1256,9 @@ def _td_words(rest: str, noun: bool) -> str:
     words = _TD_NAMED.sub(" ", rest)
     words = _TD_POLITE.sub("", _TD_HEARD_START.sub("", _TD_POLITE.sub("", words.strip())).strip())
     words = _TD_LEAD.sub("", words, count=1)
+    m = _TD_DAY_LEAD.match(words)
+    if m:
+        words = f"{m.group(2).rstrip(' .!?')} {re.sub(r'(?i)^(?:for|on)\s+', '', m.group(1))}"
     words = (_TD_HEARD_END_IN if noun else _TD_HEARD_END).sub("", words)  # after "a task", "to tourists" stays
     while (cut := _TD_POLITE_END.sub("", words)) != words:
         words = cut

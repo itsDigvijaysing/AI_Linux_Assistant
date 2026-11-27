@@ -440,3 +440,32 @@ it is no better than x4. Lab voices; the user's own run is the proof.
 
 **The clipboard** (measured with the real `wl-copy`): read with its output captured, it never returns (20.0 s
 timeout, text on the clipboard); with the output not read, at once. Every paste test had faked the executor.
+
+## Demo rehearsal fixes (2026-11-19, qwen3.5:4b on the NVIDIA card, keep-alive 3 min)
+
+Run by hand against the app's Ollama (11435), every action faked; scripts in the session scratchpad, cases local.
+
+| What | Before | After |
+|---|---|---|
+| Dictation, 16 recorded texts (8 new of 18 Nov in `bench/data/real_requests.json`) | 13 right | 15 right (POLISH: a plain "actually" before a different day is a correction; `pick` lets a short in-order rewrite through) |
+| Stories with the user's name set: name in the reply | 1 in 24 (name only in an earlier reply) | 0 in 48 (no name in the prompt or the last turns for made-up writing) |
+| Screen question on a terminal error, 3 runs each | `apt install htop` 3/3 right; `pip install requests` (PEP 668 box) 1/3 right, once "install python3-xzy"; commands in backticks 2/3 | plain-words prompt: apt 3/3 without backticks; git 2/3 still had them, so they are removed |
+
+- Left: a sentence restarted twice in one dictation keeps the first start (three prompt variants, no change).
+- jiwo on "Stop. Make it funny instead.": go to sleep 0.56, "Stop. Make it shorter." 0.73; "Make it funny instead."
+  alone: none 0.68. The interruption word is now taken off before routing.
+- OBS (for the demo, not the app): DNxHR LB 1080p60 through OBS's FFmpeg output took 14.2 s of CPU per 10 s of
+  video (ffmpeg, test pattern); 30 fps halves it; Intel VA-API H.264 at 30 fps took about 1 s.
+
+### 19 Nov, second pass: prompts tested by hand
+
+| What (qwen3.5:4b) | Before | After |
+|---|---|---|
+| Screen question, 10 runs: `pip install requests` (PEP 668) | 7 right | 10 (SCREEN: read the whole error, real names) |
+| Same, `apt install htop`, the exact fix command | 3 | 9 |
+| Same, `npm start` with no package.json | 4 | 4 (file vs folder confusion, any prompt) |
+| Follow-ups after a story ("wait, make it about a dragon", "no, stop, make it shorter"), 18 | 14 right | 18 (one SYSTEM line) |
+| "Stop, make it funny instead." with every word given to the model | | 6 of 6 funny |
+| User's name in stories with no name filter (earlier failing setup), 48 each | current prompt 0 | stronger prompt 1 |
+
+- Removing "Wait, wait" before "make it about a dragon" didn't help (3 of 6 either way): the prompt was the cause.

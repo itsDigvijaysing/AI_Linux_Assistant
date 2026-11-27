@@ -77,6 +77,32 @@ class RuleTests(unittest.TestCase):
         for said, want in cases.items():
             self.assertEqual(hit(said), want, said)
 
+    def test_every_way_of_asking_for_a_web_search_is_the_same_search(self):
+        # "Open the web and search for..." reached the big model: "Did you mean Google?" (2026-11-18)
+        want = ("search_web", {"query": "GNOME 50 release notes", "site": "web"})
+        for text in ("Search the web for GNOME 50 release notes.", "Open the browser and search for GNOME 50 release notes.",
+                     "Open the web and search for GNOME 50 release notes.", "Search on the browser for GNOME 50 release notes.",
+                     "Search GNOME 50 release notes in the browser.", "Open Chrome and search for GNOME 50 release notes.",
+                     "Can you open the browser and then search for GNOME 50 release notes?",
+                     "Search online for GNOME 50 release notes.", "Search the internet for GNOME 50 release notes.",
+                     "Go to the browser and search GNOME 50 release notes.", "Search for GNOME 50 release notes online.",
+                     "Search for GNOME 50 release notes on the web."):
+            self.assertEqual(hit(text), want, text)
+        self.assertEqual(hit("search for online courses"), ("search_web", {"query": "online courses", "site": "web"}))
+        self.assertEqual(hit("Open the browser and search YouTube for lofi"),
+                         ("search_web", {"query": "lofi", "site": "youtube"}))
+        self.assertEqual(hit("Search for best laptops on Google."), ("search_web", {"query": "best laptops", "site": "google"}))
+
+    def test_a_search_with_nothing_to_search_asks_what(self):
+        for text in ("Search the web.", "Search the web, yeah.", "Open the browser and search.", "Search online."):
+            self.assertEqual(hit(text), ("search_web", {"query": "", "site": "web"}), text)
+        e = env()
+        res = T.run_search({"query": "", "site": "web"}, e)
+        self.assertEqual(res.say, "What should I search for?")
+        self.assertEqual(res.followup("GNOME 50 release notes."), {"query": "GNOME 50 release notes", "site": "web"})
+        self.assertIsNone(res.followup("what?"))
+        self.assertEqual(res.followup("never mind"), "Okay, no search.")
+
     def test_what_is_not_a_plain_command_goes_to_the_router(self):
         for said in ("don't open the text editor", "how do I open the text editor",
                      "Tell me a story about a phoenix that can learn to code.", "Send an email to my friend.",
