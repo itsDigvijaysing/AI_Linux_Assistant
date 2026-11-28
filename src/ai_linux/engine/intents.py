@@ -30,6 +30,11 @@ _SWITCH = re.compile(r"(?i)^(?:switch|go|go back|jump|change|move)(?: over| back
 _CLOSE = re.compile(r"(?i)^(?:close|quit|exit|kill)(?: down| out of)? (?:the |my )?(.+?)(?: (?:app|window))?$")
 # "close" and "open" are often heard as "closed" and "opened"; "run Chrome" means open it (2026-11-13)
 _PAST = ((re.compile(r"(?i)^closed\b"), "close"), (re.compile(r"(?i)^opened\b"), "open"))
+# "summarise what I just copied": the big model routed it to chat, which can't see the clipboard (2026-11-28)
+_CLIP_REF = re.compile(r"(?i)\b(?:i(?:'ve| have| had)?\s+(?:just\s+|recently\s+)?copied|did\s+i\s+(?:just\s+)?copy|"
+                       r"(?:the|my)\s+clipboard|"
+                       r"copied\s+(?:text|content|stuff|things?|part|bit))\b")
+_CLIP_ASK = re.compile(r"(?i)\b(?:summar\w*|read|tell|what|explain\w*|check|show|look|gist|brief\w*|short|say|says)\b")
 _RUN_APP = re.compile(r"(?i)^run (?:the |my |a )?(.+)$")
 _NO_COMMAND = re.compile(r"(?i)^(?:the |this |a )?(?:shell |terminal )?command$")
 _OPEN_VERB = re.compile(r"(?i)^(?:open|launch|start|bring up|fire up)\b")
@@ -114,6 +119,8 @@ def match(text: str, env: T.Env, names: set[str] | frozenset[str], last_app: str
     """(tool, args) for a plain command, a reply to say when it only lacks its object, or None.
     ``last_app`` is what "close it" means; ``prev`` is the request before, for "which app do I have for it"."""
     c = core(text)
+    if c and len(c.split()) <= 24 and _clipboard(c):  # "I have copied some content, can you tell me..." is long
+        return ("clipboard", _clipboard(c)) if "clipboard" in names else None
     if not c or len(c.split()) > 14:
         return None
     hit = _match(c, text, env, last_app)
@@ -124,6 +131,13 @@ def match(text: str, env: T.Env, names: set[str] | frozenset[str], last_app: str
             return None
         hit[1]["for"] = prev
     return hit
+
+
+def _clipboard(c: str) -> dict | None:
+    """Reading or summarising what the user copied; None for "copy X", "paste it" or "don't"."""
+    if not (_CLIP_REF.search(c) and _CLIP_ASK.search(c)) or _NEG.search(c) or re.match(r"(?i)^(?:copy|paste)\b", c):
+        return None
+    return {"action": "read", "summary": True} if T._CLIP_SUMMARY.search(c) else {"action": "read"}
 
 
 def _match(c: str, text: str, env: T.Env, last_app: str) -> tuple[str, dict] | str | None:

@@ -55,6 +55,8 @@ _HELP = re.compile(r"(?i)^(?:(?:so|okay|ok|and|hey|hi|well|then)[, ]+)*(?:help|h
 _YOUTUBE = re.compile(r"(?i)^(?:please )?(?:(?:can|could) you (?:please )?)?(?:(?:open|go to|launch) youtube "
                       r"(?:and |then )?)?(play|search(?: for)?|find|put on|show me)\s+(.+?)"
                       r"(?:\s+(?:on|in|from|using)\s+youtube)?[.!?]*$")
+_ON_YOUTUBE = re.compile(r"(?i)^(?:on\s+)?youtube\s+(?:(?:and|then)\s+)?(?:(play|put on|search(?: for)?|find|show me)\s+|"
+                         r"for\s+)")
 
 HELP = ("I can open apps, files and websites, search the web or YouTube, change the volume and brightness, "
         "control music, lock the screen, take screenshots, tell the time and battery level, read your screen, "
@@ -105,8 +107,13 @@ def quick(text: str, name: str = "Phoenix") -> Quick | None:
                          "when you're done.")
     m = _YOUTUBE.match(t)
     if m and ("youtube" in t.lower()):
-        q = re.sub(r"(?i)\s+(?:video|videos)$", "", m.group(2)).strip()
+        verb, q = m.group(1).lower(), m.group(2)
+        # "Search YouTube and play X" searched for "YouTube and play X" (2026-11-28)
+        lead = _ON_YOUTUBE.match(q)
+        if lead:
+            verb, q = (lead.group(1) or verb).lower(), q[lead.end():]
+        q = re.sub(r"(?i)\s+(?:video|videos)$", "", q).strip()
         if q and q.lower() not in ("it", "something", "music", "a video"):
-            play = {"play": True} if m.group(1).lower() in ("play", "put on") else {}  # the first video, not a list
+            play = {"play": True} if verb in ("play", "put on") else {}  # the first video, not a list
             return Quick("search_web", {"query": q, "site": "youtube", **play})
     return None

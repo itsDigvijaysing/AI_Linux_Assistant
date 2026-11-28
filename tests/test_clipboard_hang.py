@@ -35,5 +35,17 @@ class LeftBehindChildTests(unittest.TestCase):
         self.assertLess(took, 1.0)
 
 
+class LaunchWaitTests(unittest.TestCase):
+    def test_setsid_wait_returns_the_launchers_exit_code_at_once(self):
+        # how searches run xdg-open: its exit code comes back, the browser it starts is not waited for
+        ex = Executor(ActionGate(armed=True, confirm_globs=[]))
+        launcher = "import os, sys, time\nif os.fork():\n    sys.exit(3)\ntime.sleep(3)\n"
+        t0 = time.monotonic()
+        r = ex.run_argv(["setsid", "-f", "-w", sys.executable, "-c", launcher], tool_name="desktop.open_app_or_link",
+                        resource_caps=False, capture=False, timeout=2)
+        self.assertEqual(r.get("returncode"), 3, r)
+        self.assertLess(time.monotonic() - t0, 1.0)
+
+
 if __name__ == "__main__":
     unittest.main()

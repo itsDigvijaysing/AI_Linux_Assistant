@@ -6,6 +6,7 @@ import configparser
 import difflib
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import threading
@@ -55,8 +56,11 @@ def exe_name(argv: list[str]) -> str:
 def _program_gone(entry) -> bool:
     """The launcher's program isn't there: Brave's web apps stayed after Brave was removed, and "open WhatsApp"
     launched one, said "Opening" and nothing came (2026-11-13)."""
-    prog = (entry.get("TryExec") or "").strip() or next(iter((entry.get("Exec") or "").split()), "")
-    prog = prog.strip('"')
+    try:  # quoted like a shell: '"/opt/Mullvad VPN/mullvad-gui" %U' is one program, not "/opt/Mullvad"
+        first = next(iter(shlex.split(entry.get("Exec") or "")), "")
+    except ValueError:
+        return False
+    prog = (entry.get("TryExec") or "").strip().strip('"') or first
     if not prog or "=" in prog:
         return False
     return not os.path.exists(prog) if prog.startswith("/") else shutil.which(prog) is None

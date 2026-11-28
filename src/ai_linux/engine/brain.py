@@ -559,7 +559,8 @@ class Brain:
         if memory and not cancel.is_set():
             self._note(memory, text, turn, cancel)
         if (memory or dropped) and not calls and not turn["reply"] and not cancel.is_set():
-            self._stream(msgs, turn, cancel)  # still answer after a saved fact or dropped call
+            # still answer after a saved fact or dropped call; after a dropped call it may claim that action
+            self._stream(msgs, turn, cancel, guard=guard if dropped else None)
         if calls and not cancel.is_set():
             results = self._run_tools([(c["name"], c["arguments"]) for c in calls], turn, cancel, speak=False)
             pending = [(c, r) for c, r in zip(calls, results) if r is not None and r.summarise]
@@ -620,6 +621,7 @@ class Brain:
         return calls
 
     def _summarise(self, msgs: list[dict], pending, turn: dict, cancel: threading.Event) -> None:
+        self._cue_big()  # a rule found the tool, so the pill hadn't shown the big model waking yet
         msgs = msgs + [{"role": "assistant", "content": "", "tool_calls": [
             {"function": {"name": c["name"], "arguments": c["arguments"]}} for c, _ in pending]}]
         for c, r in pending:
@@ -642,8 +644,10 @@ class Brain:
                 verdict = "denied"
             else:
                 res = tool.run(dict(args), self.env)
+                # their own no says "Okay, I won't.", which showed as a red Error/Failed (2026-11-28)
                 verdict = "ran" if res.ok else ("blocked" if "won't do that" in res.say else
-                                                "denied" if "not allowed" in res.say else "error")
+                                                "denied" if "not allowed" in res.say or
+                                                str(res.output or "").startswith("denied:") else "error")
             turn["tools"].append({"name": name, "args": args, "command": args.get("command"), "verdict": verdict,
                                   "exit_code": 0 if res.ok else 1, "output": (res.output or "")[-2000:]})
             if not res.ok:
@@ -658,6 +662,8 @@ class Brain:
                 if res.summarise and res.ok is not None:
                     self._summarise([{"role": "user", "content": turn["heard"]}], [({"name": name, "arguments": args},
                                                                                     res)], turn, cancel)
+                    if not turn["reply"] and not cancel.is_set():
+                        self._report(turn, tool, res)  # the model said nothing: the plain reply, not silence
                 else:
                     self._report(turn, tool, res)
         turn["latency"]["tool"] = round(time.monotonic() - t0, 3)

@@ -127,7 +127,9 @@ def _argv(env: Env, tool: str, argv: list[str], say: str, fail: str, args: dict 
           detach: bool = False) -> Result:
     kw = {}
     if detach:
-        argv = ["setsid", "-f", *argv]
+        # xdg-open hands the link over and exits, so its exit code is the answer; apps themselves keep running
+        argv = ["setsid", "-f", *(["-w"] if argv[0] == "xdg-open" else []), *argv]
+        kw["capture"] = False  # a browser started cold kept the output pipes: 20 s, then "couldn't open" (2026-11-28)
         token = env.activation() if env.activation is not None else None
         if token:  # without it GNOME opens the window behind the others
             kw["env"] = {"XDG_ACTIVATION_TOKEN": token, "DESKTOP_STARTUP_ID": token}
@@ -427,9 +429,17 @@ def _p_clipboard(text: str, env: Env) -> dict | None:
     m = re.match(r"(?i)^(?:please\s+)?copy\s+(.+?)(?:\s+to\s+(?:the\s+|my\s+)?clipboard)?[.!]?$", t)
     if m and m.group(1).lower() not in ("that", "this", "it"):
         return {"action": "copy", "text": m.group(1)}
+    if _CLIP_SUMMARY.search(t):
+        return {"action": "read", "summary": True}
     if _has(t.lower(), "read", "what's on", "what is on", "paste", "show"):
         return {"action": "read"}
     return None
+
+
+# "summarise what I copied" read the first 300 characters aloud (2026-11-26, 2026-11-28)
+_CLIP_SUMMARY = re.compile(r"(?i)\b(?:summar\w*|in short|in brief|briefly|few words|gist|explain\w*|tell me|about|"
+                           r"what (?:did|have|had) i|what (?:is|was) it|what exactly)\b")
+CLIP_HEAD = 3000  # characters the big model gets: the start of a long copy, where the subject is
 
 
 def run_clipboard(a: dict, env: Env) -> Result:
@@ -447,6 +457,8 @@ def run_clipboard(a: dict, env: Env) -> Result:
             text = res.output.strip()
             res.say = f"Your clipboard says: {text[:300]}" if text else "The clipboard is empty."
             res.speak = True
+            if text and a.get("summary"):
+                res.output, res.summarise = text[:CLIP_HEAD], True  # the big model says what it is about
         return res
     return Result(False, "Copy or read the clipboard?")
 
@@ -574,7 +586,8 @@ def run_search(a: dict, env: Env) -> Result:
     q = str(a.get("query") or "").strip()
     site = str(a.get("site") or "web").lower()
     if not q:
-        return Result(True, "What should I search for?", followup=lambda said: _search_answer(said, site))
+        return Result(True, "What should I search for?", speak=True,  # a chime alone hid the question (2026-11-28)
+                      followup=lambda said: _search_answer(said, site))
     if site == "youtube" and a.get("play") and env.setting("web_access"):
         try:
             video = web.first_video(q)
@@ -1420,7 +1433,8 @@ TOOLS: tuple[Tool, ...] = (
          {"folder": {"type": "string", "enum": list(FOLDERS)}}, run_files, _p_files,
          _choice("folder", "Which folder should open?", {k: k.capitalize() or "home" for k in FOLDERS})),
     Tool("clipboard", "Copy text to the clipboard or read what is on it.",
-         {"action": {"type": "string", "enum": ["copy", "read"]}, "text": {"type": "string"}},
+         {"action": {"type": "string", "enum": ["copy", "read"]}, "text": {"type": "string"},
+          "summary": {"type": "boolean", "description": "true to summarise or explain what was copied"}},
          run_clipboard, _p_clipboard, required=("action",)),
     Tool("run_command", "Run a shell command for a computer task no other tool covers.",
          {"command": {"type": "string", "description": "one POSIX shell command"}}, run_command,

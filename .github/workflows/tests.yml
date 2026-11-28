@@ -54,6 +54,9 @@ jobs:
           uv venv --python 3.14 /tmp/venv
           uv pip install --python /tmp/venv/bin/python -r requirements-engine.txt
       - name: Tests
+        # README's engine list: answers_live, recordings, stt_language and quiet_voice never ran here (the app job skips them)
         run: >-
           /tmp/venv/bin/python -m unittest tests.test_laya tests.test_engine tests.test_new_tools tests.test_dictation
-          tests.test_wake tests.test_echo tests.test_live_text tests.test_states
+          tests.test_wake tests.test_echo tests.test_live_text tests.test_states tests.test_answers_live
+          tests.test_intents tests.test_recordings tests.test_stt_language tests.test_clipboard_hang
+          tests.test_quiet_voice

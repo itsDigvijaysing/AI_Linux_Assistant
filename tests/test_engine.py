@@ -367,6 +367,22 @@ class BrainTests(unittest.TestCase):
             if not ran:
                 self.assertEqual((turn["status"], said), ("declined", ["Okay, I won't."]))
 
+    def test_their_own_no_to_a_command_is_denied_not_an_error(self):
+        b, said, cues = self.make({})
+        b.env.confirm = lambda req: False
+        turn = b.handle("run the command uname -r", "text", threading.Event())
+        self.assertEqual((turn["tools"][0]["verdict"], said), ("denied", ["Okay, I won't."]))  # was a red Error
+
+    def test_a_summary_with_no_words_falls_back_to_the_plain_reply(self):
+        b, said, cues = self.make({})
+        b.env.executor.run_argv = lambda argv, **kw: {"returncode": 0, "stdout": "some copied words", "stderr": ""}
+        with mock.patch.object(brain_mod.llm, "chat", return_value=iter([])), \
+                mock.patch.object(brain_mod.llm, "loaded", return_value=True):
+            b._run_tools([("clipboard", {"action": "read", "summary": True})],
+                         {"heard": "summarise it", "reply": "", "tools": [], "latency": {}, "status": "ok"},
+                         threading.Event())
+        self.assertEqual(said, ["Your clipboard says: some copied words"])
+
     def test_unclear_request_gets_no_action_tools(self):
         b, said, cues = self.make({"set_volume": 0.4, "go_to_sleep": 0.35, "none": 0.25})
         b.env.confirm = mock.Mock(return_value=True)

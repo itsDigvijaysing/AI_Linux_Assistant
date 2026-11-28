@@ -99,6 +99,7 @@ class RuleTests(unittest.TestCase):
         e = env()
         res = T.run_search({"query": "", "site": "web"}, e)
         self.assertEqual(res.say, "What should I search for?")
+        self.assertTrue(res.speak)  # spoken: the ok chime alone hid the question (2026-11-28)
         self.assertEqual(res.followup("GNOME 50 release notes."), {"query": "GNOME 50 release notes", "site": "web"})
         self.assertIsNone(res.followup("what?"))
         self.assertEqual(res.followup("never mind"), "Okay, no search.")
@@ -143,8 +144,12 @@ class RuleTests(unittest.TestCase):
 class LaunchTests(unittest.TestCase):
     def test_a_new_terminal_window_even_when_one_is_open(self):
         e = env()  # gtk-launch only activated the running Ptyxis: "Opening a terminal", nothing new (2026-11-13)
-        self.assertTrue(T.run_terminal({}, e).ok)
+        with mock.patch.object(T.shutil, "which", return_value="/usr/bin/ptyxis"):  # CI has no Ptyxis
+            self.assertTrue(T.run_terminal({}, e).ok)
         self.assertEqual(e.executor.calls[-1][-2:], ["ptyxis", "--new-window"])
+        with mock.patch.object(T.shutil, "which", return_value=None):
+            T.run_terminal({}, e)
+        self.assertEqual(e.executor.calls[-1][-2:], ["gtk-launch", "org.gnome.Ptyxis"])
 
     def test_a_launcher_whose_program_is_gone_is_not_an_app(self):
         import tempfile
@@ -158,6 +163,13 @@ class LaunchTests(unittest.TestCase):
             (d / "env.desktop").write_text("[Desktop Entry]\nType=Application\nName=Wrapped\nExec=env A=1 sh -c true\n")
             with mock.patch.object(appdb, "_dirs", return_value=[d]):
                 self.assertEqual([a.id for a in appdb.installed()], ["chrome-x-Default", "env"])
+        exe = Path(sys.executable)
+        with tempfile.TemporaryDirectory(prefix="with space ") as tmp:  # Exec='"/opt/Mullvad VPN/mullvad-gui" %U'
+            prog = Path(tmp) / "my app"
+            prog.symlink_to(exe)
+            self.assertFalse(appdb._program_gone({"Exec": f'"{prog}" %U'}))
+            self.assertTrue(appdb._program_gone({"Exec": f'"{Path(tmp) / "gone app"}" %U'}))
+        self.assertFalse(appdb._program_gone({"Exec": '"unbalanced %U'}))  # unreadable: kept, not hidden
 
 
 class RunningAppTests(unittest.TestCase):
@@ -281,6 +293,49 @@ class BrainRuleTests(unittest.TestCase):
 
     def test_a_story_is_never_about_the_user(self):
         self.assertIn("Never name a character in a story after the user", brain_mod.SYSTEM)
+
+
+class ClipboardAndYouTubeRuleTests(unittest.TestCase):
+    def test_asking_about_what_was_copied_reads_the_clipboard(self):
+        # the big model routed these to chat, which said "I don't know what you copied" (2026-11-26, 2026-11-28)
+        summary = ("clipboard", {"action": "read", "summary": True})
+        for text in ("Can you summarise what I just copied?", "Check the clipboard and summarise the thing.",
+                     "I have copied some content, can you please tell me in few words what exactly it is?",
+                     "Actually I have just copied something. Uh can you tell me what I copied?", "What did I just copy?"):
+            self.assertEqual(hit(text), summary, text)
+        for text in ("Can you read what I just copied?", "What's on my clipboard?"):
+            self.assertEqual(hit(text), ("clipboard", {"action": "read"}), text)
+        for text in ("I copied the file to Downloads, open the folder", "paste what I copied", "What is a clipboard?",
+                     "don't read my clipboard", "I just copied a link, open it"):
+            self.assertNotEqual((hit(text) or ("",))[0], "clipboard", text)
+
+    def test_summarise_what_i_copied_end_to_end(self):
+        b, said = BrainRuleTests().make()
+        copied = "The Linux boot process starts with the firmware. " * 300
+        b.env.executor.run_argv = lambda argv, **kw: {"returncode": 0, "stdout": copied, "stderr": ""}
+        seen = []
+
+        def chat(base, model, msgs, **kw):
+            seen.append(msgs)
+            return iter([("text", "You copied a long article about how Linux boots. ")])
+        with mock.patch.object(b, "route", side_effect=AssertionError("the router was asked")), \
+                mock.patch.object(brain_mod.llm, "chat", side_effect=chat), \
+                mock.patch.object(brain_mod.llm, "loaded", return_value=True):
+            turn = b.handle("Can you summarise what I just copied?", "voice", threading.Event())
+        self.assertEqual((turn["route"], turn["tools"][0]["name"]), ("rule", "clipboard"))
+        tool_msg = next(m for m in seen[0] if m["role"] == "tool")
+        self.assertEqual(tool_msg["content"], copied.strip()[:T.CLIP_HEAD])  # the start of the copy, not its end
+        self.assertEqual(said, ["You copied a long article about how Linux boots."])
+
+    def test_search_youtube_and_play_plays_the_first_video(self):
+        from ai_linux.engine.quick import quick
+        for text, want in (("Search YouTube and play the Doomsday trailer.",
+                            {"query": "the Doomsday trailer", "site": "youtube", "play": True}),
+                           ("search youtube for cats", {"query": "cats", "site": "youtube"}),
+                           ("Search on YouTube for lofi", {"query": "lofi", "site": "youtube"}),
+                           ("search youtube and find cats", {"query": "cats", "site": "youtube"})):
+            q = quick(text)
+            self.assertEqual((q.tool, q.args), ("search_web", want), text)
 
 
 if __name__ == "__main__":

@@ -369,7 +369,7 @@ class RequestFixTests(unittest.TestCase):
             r = T.run_search({"query": "Believer", "site": "youtube", "play": True}, e)
         first.assert_called_once_with("Believer")
         self.assertEqual(e.executor.calls[-1],
-                         ["setsid", "-f", "xdg-open", "https://www.youtube.com/watch?v=abcdefghijk"])
+                         ["setsid", "-f", "-w", "xdg-open", "https://www.youtube.com/watch?v=abcdefghijk"])
         self.assertEqual((r.ok, r.say), (True, "Playing Believer on YouTube."))
 
     def test_play_on_youtube_falls_back_to_the_results(self):
@@ -413,7 +413,7 @@ class RequestFixTests(unittest.TestCase):
         e = env(executor=NoPlayer())
         r = T.run_media({"action": "play", "music": True}, e)
         self.assertTrue(r.ok)
-        youtube = ["setsid", "-f", "xdg-open", "https://www.youtube.com/results?search_query=music"]
+        youtube = ["setsid", "-f", "-w", "xdg-open", "https://www.youtube.com/results?search_query=music"]
         self.assertEqual(e.executor.calls, [["playerctl", "play"], youtube])
         r = T.run_media({"action": "play"}, env(executor=NoPlayer()))  # "resume" with nothing to resume
         self.assertEqual((r.ok, r.say), (False, "Nothing is playing."))
@@ -477,3 +477,37 @@ class ActivationTests(unittest.TestCase):
         self.assertEqual(spawn.call_args.kwargs.get("env"), {"XDG_ACTIVATION_TOKEN": "tok"})
         out = Executor._spawn(["printenv", "XDG_ACTIVATION_TOKEN"], 5, shell=False, env={"XDG_ACTIVATION_TOKEN": "t2"})
         self.assertEqual(out["stdout"], "t2\n")
+
+
+class LaunchAndClipboardTests(unittest.TestCase):
+    def test_launches_never_read_the_output(self):
+        # a browser started cold keeps the pipes open: 20 s, then "I couldn't open the browser" (2026-11-28)
+        class Kw(Runs):
+            def run_argv(self, argv, **kw):
+                self.kw = kw
+                return super().run_argv(argv, **kw)
+
+        e = env(executor=Kw())
+        T.run_search({"query": "cats", "site": "web"}, e)
+        self.assertEqual(e.executor.calls[-1][:4], ["setsid", "-f", "-w", "xdg-open"])  # xdg-open's own exit code
+        self.assertIs(e.executor.kw["capture"], False)
+        T.run_open({"target": "org.gnome.TextEditor"}, e)
+        self.assertEqual(e.executor.calls[-1][:3], ["setsid", "-f", "gtk-launch"])  # no wait: an app keeps running
+        self.assertIs(e.executor.kw["capture"], False)
+
+    def test_summary_of_the_clipboard_goes_to_the_big_model(self):
+        copied = "Linux is a family of open source operating systems. " * 200
+
+        class Clip(Runs):
+            def run_argv(self, argv, **kw):
+                super().run_argv(argv, **kw)
+                return {"returncode": 0, "stdout": copied, "stderr": ""}
+
+        r = T.run_clipboard({"action": "read", "summary": True}, env(executor=Clip()))
+        self.assertTrue(r.summarise)
+        self.assertEqual(r.output, copied.strip()[:T.CLIP_HEAD])  # the start, where the subject is
+        r = T.run_clipboard({"action": "read"}, env(executor=Clip()))
+        self.assertFalse(r.summarise)
+        self.assertTrue(r.say.startswith("Your clipboard says: Linux is"))
+        self.assertEqual(T._p_clipboard("summarise what I copied", env()), {"action": "read", "summary": True})
+        self.assertEqual(T._p_clipboard("read the clipboard", env()), {"action": "read"})

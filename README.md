@@ -8,9 +8,10 @@ no cloud.
 It is built for an ordinary gaming laptop: an RTX 3060 Mobile with 6 GB of video memory, an Intel Iris Xe iGPU,
 16 GB of RAM. On battery a small model on the Intel GPU handles most commands so the NVIDIA GPU can sleep.
 
-![AI Linux Assistant](asset/AI_Linux_Assitant.webp)
+[![Phoenix version 3 demo video: talk to Linux, 100% local and open source](asset/phoenix-v3-demo.jpg)](https://youtu.be/m1Z2-CDW6Pc)
 
-Demo video (v2, the older GNOME Shell extension version): https://www.youtube.com/watch?v=2Qq7Jslxo6Y
+**Demo video (v3):** https://youtu.be/m1Z2-CDW6Pc. Click the picture above to watch it on YouTube.
+The older v2 demo (the GNOME Shell extension version): https://www.youtube.com/watch?v=2Qq7Jslxo6Y
 
 ## Features
 
@@ -136,7 +137,8 @@ PyGObject from pip for the app's suite).
 v3 is a full rewrite as one desktop app. Working and tested: the app, engine, profiles, models, safety gate, MCP
 tools, history, knowledge and health checks. The newest pieces (rule-matched commands, English-only speech
 recognition, a louder high-passed copy of the microphone for the voice detector so quiet speech is caught) are
-lab-tested and have had only short live runs. Still to do: a long live voice run on the real desktop.
+lab-tested and have had only short live runs. The demo video above is a live run on the real desktop (recorded
+26 November 2026).
 
 ## License
 
